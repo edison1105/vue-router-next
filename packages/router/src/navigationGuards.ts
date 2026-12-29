@@ -15,18 +15,26 @@ import type { NavigationFailure, NavigationRedirectError } from './errors'
 import { createRouterError, ErrorTypes } from './errors'
 import type { ComponentOptions, ComputedRef } from 'vue'
 import { onUnmounted, onActivated, onDeactivated } from 'vue'
-import { inject, hasInjectionContext } from 'vue'
+import { inject, hasInjectionContext, ssrContextKey } from 'vue'
 import { matchedRouteKey } from './injectionSymbols'
 import type { RouteRecordNormalized } from './matcher/types'
+import type { EXPERIMENTAL_RouteRecordNormalized } from './experimental/router'
 import { isESModule, isRouteComponent } from './utils'
 import { diagnostics } from './diagnostics'
 import { isSameRouteRecord } from './location'
 
-function registerGuard(
+/**
+ * @internal
+ */
+export function registerGuard(
   activeRecordRef: ComputedRef<RouteRecordNormalized | undefined>,
   name: 'leaveGuards' | 'updateGuards',
   guard: NavigationGuard
 ) {
+  // components are never unmounted during SSR, so a guard added here would never be
+  // removed and would stay on records that a shared `matcher` keeps across requests
+  if (inject(ssrContextKey, null)) return
+
   const record = activeRecordRef.value
   if (!record) {
     if (__DEV__) {
@@ -224,7 +232,8 @@ export function guardToPromiseFn(
  *
  * @internal
  */
-function withDeprecationWarning(
+// TODO: in v6, move to experimental/navigation-guards.ts with canOnlyBeCalledOnce()
+export function withDeprecationWarning(
   next: NavigationGuardNext
 ): NavigationGuardNext {
   let warned = false
@@ -237,10 +246,13 @@ function withDeprecationWarning(
   }
 }
 
-function canOnlyBeCalledOnce(
+/**
+ * @internal
+ */
+export function canOnlyBeCalledOnce(
   next: NavigationGuardNext,
-  to: RouteLocationNormalized,
-  from: RouteLocationNormalized
+  to: { fullPath: string },
+  from: { fullPath: string }
 ): NavigationGuardNext {
   let called = 0
   return function () {
@@ -252,13 +264,18 @@ function canOnlyBeCalledOnce(
   }
 }
 
-type GuardType = 'beforeRouteEnter' | 'beforeRouteUpdate' | 'beforeRouteLeave'
+export type GuardType =
+  | 'beforeRouteEnter'
+  | 'beforeRouteUpdate'
+  | 'beforeRouteLeave'
 
 /**
  * Returns the guard defined in the options of a route component. Vapor
  * components have no Options API.
+ *
+ * @internal
  */
-function getOptionGuard(
+export function getOptionGuard(
   component: RouteComponent,
   guardType: GuardType
 ): NavigationGuard | undefined {
@@ -299,7 +316,7 @@ export function extractComponentsGuards(
         ) {
           diagnostics.VUE_ROUTER_R0027({
             name,
-            path: record.path,
+            record: `record with path "${record.path}"`,
             received: String(rawComponent),
           })
           // throw to ensure we stop here but warn to ensure the message isn't
@@ -308,7 +325,10 @@ export function extractComponentsGuards(
         } else if ('then' in rawComponent) {
           // warn if user wrote import('/component.vue') instead of () =>
           // import('./component.vue')
-          diagnostics.VUE_ROUTER_R0028({ name, path: record.path })
+          diagnostics.VUE_ROUTER_R0028({
+            name,
+            record: `record with path "${record.path}"`,
+          })
           const promise = rawComponent
           rawComponent = () => promise
         } else if (
@@ -317,7 +337,10 @@ export function extractComponentsGuards(
           !(rawComponent as any).__warnedDefineAsync
         ) {
           ;(rawComponent as any).__warnedDefineAsync = true
-          diagnostics.VUE_ROUTER_R0029({ name, path: record.path })
+          diagnostics.VUE_ROUTER_R0029({
+            name,
+            record: `record with path "${record.path}"`,
+          })
         }
       }
 
@@ -341,7 +364,10 @@ export function extractComponentsGuards(
         > = (rawComponent as Lazy<RouteComponent>)()
 
         if (__DEV__ && !('catch' in componentPromise)) {
-          diagnostics.VUE_ROUTER_R0030({ name, path: record.path })
+          diagnostics.VUE_ROUTER_R0030({
+            name,
+            record: `record with path "${record.path}"`,
+          })
           componentPromise = Promise.resolve(componentPromise as RouteComponent)
         }
 
@@ -435,17 +461,19 @@ export function loadRouteLocation(
  * @param  to - Location we are navigating to
  * @param from - Location we are navigating from
  */
-export function extractChangingRecords(
-  to: RouteLocationNormalized,
-  from: RouteLocationNormalizedLoaded
+export function extractChangingRecords<
+  TRecord extends RouteRecordNormalized | EXPERIMENTAL_RouteRecordNormalized,
+>(
+  to: { matched: TRecord[] },
+  from: { matched: TRecord[] }
 ): [
-  leavingRecords: RouteRecordNormalized[],
-  updatingRecords: RouteRecordNormalized[],
-  enteringRecords: RouteRecordNormalized[],
+  leavingRecords: TRecord[],
+  updatingRecords: TRecord[],
+  enteringRecords: TRecord[],
 ] {
-  const leavingRecords: RouteRecordNormalized[] = []
-  const updatingRecords: RouteRecordNormalized[] = []
-  const enteringRecords: RouteRecordNormalized[] = []
+  const leavingRecords: TRecord[] = []
+  const updatingRecords: TRecord[] = []
+  const enteringRecords: TRecord[] = []
 
   const len = Math.max(from.matched.length, to.matched.length)
   for (let i = 0; i < len; i++) {

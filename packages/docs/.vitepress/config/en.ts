@@ -160,7 +160,7 @@ export const enConfig: LocaleSpecificConfig<DefaultTheme.Config> = {
               link: '/guide/advanced/scroll-behavior.html',
             },
             {
-              text: 'Scroll Restoration (experimental)',
+              text: 'Scroll Restoration 🧪',
               link: '/experimental/scroll-restoration',
             },
             {
@@ -187,6 +187,7 @@ export const enConfig: LocaleSpecificConfig<DefaultTheme.Config> = {
         },
         sidebarFileBasedRouting(),
         sidebarDataLoaders(),
+        sidebarErrors(),
         {
           text: 'Migration',
           items: [
@@ -225,20 +226,37 @@ function sidebarFileBasedRouting(): SidebarGroup {
       { text: 'HMR', link: '/file-based-routing/hmr' },
       { text: 'ESLint', link: '/file-based-routing/eslint' },
       {
-        text: 'Router Resolver (experimental)',
+        text: 'Router Resolver 🧪',
         link: '/experimental/router-resolver',
       },
       {
-        text: 'Param Parsers (experimental)',
+        text: 'Param Parsers 🧪',
         link: '/experimental/param-parsers',
       },
       {
-        text: 'Vapor Mode (experimental)',
+        text: 'Vapor Mode 🧪',
         link: '/experimental/vapor',
       },
       {
-        text: 'URL Encoding (experimental)',
+        text: 'URL Encoding 🧪',
         link: '/experimental/encoding',
+      },
+    ],
+  }
+}
+
+function sidebarErrors(): SidebarGroup {
+  return {
+    text: 'Errors',
+    items: [
+      { text: 'Overview', link: '/errors/' },
+      {
+        text: 'VUE_ROUTER_B0032',
+        link: '/errors/vue_router_b0032',
+      },
+      {
+        text: 'VUE_ROUTER_B0033',
+        link: '/errors/vue_router_b0033',
       },
     ],
   }
@@ -298,6 +316,10 @@ function sidebarDataLoaders(): SidebarGroup {
       {
         text: 'Colada Loader',
         link: '/data-loaders/colada/',
+      },
+      {
+        text: 'Prefetching with a query cache',
+        link: '/data-loaders/prefetching',
       },
 
       // last

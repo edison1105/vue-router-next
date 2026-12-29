@@ -3,9 +3,9 @@ import type {
   MatcherParamsFormatted,
   MatcherPattern,
   MatcherQueryParams,
-  MatcherQueryParamsValue,
 } from './matcher-pattern'
-import { type ParamParser, PARAM_PARSER_DEFAULTS } from './param-parsers'
+import type { ParamParser } from './param-parsers'
+import { identityFn, isArray } from '../../../utils'
 
 /**
  * Handles the `query` part of a URL. It can transform a query object into an
@@ -13,7 +13,8 @@ import { type ParamParser, PARAM_PARSER_DEFAULTS } from './param-parsers'
  */
 export interface MatcherPatternQuery<
   TParams extends MatcherParamsFormatted = MatcherParamsFormatted,
-> extends MatcherPattern<MatcherQueryParams, TParams> {}
+  TParamsRaw extends MatcherParamsFormatted = TParams,
+> extends MatcherPattern<MatcherQueryParams, TParams, TParamsRaw> {}
 
 /**
  * Matcher for a specific query parameter. It will read and write the parameter
@@ -32,75 +33,37 @@ export class MatcherPatternQueryParam<
   ) {}
 
   match(query: MatcherQueryParams): Record<ParamName, T> | null {
-    const queryValue: MatcherQueryParamsValue | undefined = query[this.queryKey]
-
-    // normalize the value coming from the query based on the expected format
-    // value => keep the last value if multiple
-    // array => null becomes [], single value becomes [value]
-    let valueBeforeParse =
-      this.format === 'value'
-        ? Array.isArray(queryValue)
-          ? queryValue.at(-1)
-          : queryValue
-        : // format === 'array'
-          Array.isArray(queryValue)
-          ? queryValue
-          : queryValue == null
-            ? []
-            : [queryValue]
+    const queryValue = query[this.queryKey]
+    const values =
+      queryValue == null ? [] : isArray(queryValue) ? queryValue : [queryValue]
+    const hasDefault = this.defaultValue !== undefined
+    // without a default, an array param is never undefined
+    const isArrayWithoutDefault = this.format === 'array' && !hasDefault
+    const get = this.parser.get || identityFn
 
     let value: T | undefined
 
-    // if we have an array, pass the whole array to the parser
-    if (Array.isArray(valueBeforeParse)) {
-      // for arrays, if original query param was missing and we have a default, use it
-      if (queryValue === undefined && this.defaultValue !== undefined) {
-        value = toValue(this.defaultValue)
-      } else {
-        try {
-          value = (this.parser.get ?? PARAM_PARSER_DEFAULTS.get)(
-            valueBeforeParse
-          ) as T
-        } catch (error) {
-          // only propagate the miss for required params without a default
-          // otherwise let the value fall back to the default (or undefined)
-          if (this.required && this.defaultValue === undefined) {
-            throw error
-          }
-          // ensure the default value is used
-          value = undefined
-        }
-      }
-    } else {
+    // a missing value param skips the parser
+    if (values.length || isArrayWithoutDefault) {
       try {
-        value =
-          // non existing query param should fall back to defaultValue
-          valueBeforeParse === undefined
-            ? valueBeforeParse
-            : ((this.parser.get ?? PARAM_PARSER_DEFAULTS.get)(
-                valueBeforeParse
-              ) as T)
+        // value => keep the last value if multiple
+        value = get(this.format === 'value' ? values.at(-1) : values) as T
       } catch (error) {
         // only propagate the miss for required params without a default
-        // otherwise let the value fall back to the default (or undefined)
-        if (this.required && this.defaultValue === undefined) {
-          throw error
-        }
+        if (this.required && !hasDefault) throw error
+        // an invalid value is like a missing one
+        if (isArrayWithoutDefault) value = get([]) as T
       }
     }
 
-    // miss if there is no default and there was no value in the query
-    // otherwise, use the default value. This allows parsers to return undefined
-    // when they want to possibly fallback to the default value
-    if (value === undefined) {
-      if (this.defaultValue !== undefined) {
-        // Has default: use it
+    // a missing value (absent, invalid, or nullish result) uses the default,
+    // or misses if required. Optional params keep null/undefined
+    if (value == null) {
+      if (hasDefault) {
         value = toValue(this.defaultValue)
       } else if (this.required) {
-        // Required but no default and no value
         return null
       }
-      // else: optional param without default, value stays undefined
     }
 
     return {
@@ -116,11 +79,13 @@ export class MatcherPatternQueryParam<
     const paramValue = params[this.paramName]
 
     return {
-      // undefined removes the key from the current query
+      // nullish removes the key from the current query
       [this.queryKey]:
-        paramValue === undefined
+        paramValue == null
           ? undefined
-          : (this.parser.set ?? PARAM_PARSER_DEFAULTS.set)(paramValue as any),
+          : ((this.parser.set || identityFn)(
+              paramValue
+            ) as MatcherQueryParams[string]),
     }
   }
 }

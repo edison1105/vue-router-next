@@ -24,13 +24,16 @@ export function generateRouteRecords(
 ${node
   .getChildrenSorted()
   .map(child => generateRouteRecords(child, options, importsMap, indent + 1))
+  .filter(Boolean)
   .join(',\n')}
 ]`
   }
 
-  // Skip lone parent nodes - they only provide layout wrapping for children
-  // so without children they don't make sense to be included in the route records
-  if (!node.isMatchable() && node.children.size === 0) {
+  // skip subtrees without pages (e.g. lone `_parent.vue`) before adding imports
+  if (
+    !node.isMatchable() &&
+    !Array.from(node.getChildrenDeep()).some(child => child.isMatchable())
+  ) {
     return ''
   }
 
@@ -59,44 +62,40 @@ ${node
   // compute once since it's a getter
   const overrides = node.value.overrides
 
+  // parent imports go before children's to keep `_page_N` indices stable
+  const component = node.hasComponents
+    ? generateRouteRecordComponent(
+        node,
+        indentStr,
+        options.importMode,
+        importsMap
+      )
+    : '/* no component */'
+  const children = node
+    .getChildrenSorted()
+    .map(child => generateRouteRecords(child, options, importsMap, indent + 2))
+    .filter(Boolean)
+
   // path
   const routeRecord = `${startIndent}{
 ${indentStr}path: ${toStringLiteral(node.path)},
 ${indentStr}${
-    node.value.components.size
+    node.hasComponents
       ? node.isNamed()
         ? `name: ${toStringLiteral(node.name)},`
         : `/* no name */`
       : // node.name can still be false and we don't want that to result in string literal 'false'
         `/* internal name: ${typeof node.name === 'string' ? toStringLiteral(node.name) : node.name} */`
   }
-${
-  // component
-  indentStr
-}${
-    node.value.components.size
-      ? generateRouteRecordComponent(
-          node,
-          indentStr,
-          options.importMode,
-          importsMap
-        )
-      : '/* no component */'
-  }
+${indentStr}${component}
 ${overrides.props != null ? indentStr + `props: ${overrides.props},\n` : ''}${
     overrides.alias != null
       ? indentStr + `alias: ${JSON.stringify(overrides.alias)},\n`
       : ''
-  }${
-    // children
-    indentStr
-  }${
-    node.children.size > 0
+  }${indentStr}${
+    children.length > 0
       ? `children: [
-${node
-  .getChildrenSorted()
-  .map(child => generateRouteRecords(child, options, importsMap, indent + 2))
-  .join(',\n')}
+${children.join(',\n')}
 ${indentStr}],`
       : '/* no children */'
   }${formatMeta(node, indentStr)}
@@ -106,9 +105,15 @@ ${startIndent}}`
     // remove one tab
     const mergeCallIndent = startIndent.slice(2)
     importsMap.add('vue-router/experimental', '_mergeRouteRecord')
+    // Build-time edits, e.g. `addToMeta()`, are merged last so they always win
+    // over the runtime `definePage()` values, whatever their shape.
+    const edits = node.value.edits
+    const mergeList = edits
+      ? [...definePageDataList, JSON.stringify(edits)]
+      : definePageDataList
     return `${mergeCallIndent}_mergeRouteRecord(
 ${routeRecord},
-${definePageDataList.map(s => startIndent + s).join(',\n')}
+${mergeList.map(s => startIndent + s).join(',\n')}
 ${mergeCallIndent})`
   }
 
@@ -168,13 +173,8 @@ export function generatePageImport(
 }
 
 export function formatMeta(node: TreeNode, indent: string): string {
-  const meta = node.meta
-  const formatted =
-    meta &&
-    meta
-      .split('\n')
-      .map(line => indent + line)
-      .join('\n') + ','
-
-  return formatted ? '\n' + indent + 'meta: ' + formatted.trimStart() : ''
+  const { meta } = node
+  return Object.keys(meta).length
+    ? `\n${indent}meta: ${JSON.stringify(meta, null, 2).replaceAll('\n', '\n' + indent)},`
+    : ''
 }

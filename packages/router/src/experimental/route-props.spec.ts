@@ -18,7 +18,7 @@ import { MatcherPatternQueryParam } from './route-resolver/matchers/matcher-patt
 import { PARAM_PARSER_INT } from './route-resolver/matchers/param-parsers'
 import { mergeRouteRecordViews } from './runtime'
 import { createMemoryHistory } from '../history/memory'
-import { RouterView } from '../RouterView'
+import { RouterView } from './RouterView'
 
 enableAutoUnmount(afterEach)
 
@@ -170,6 +170,17 @@ describe('mergeRouteRecordViews', () => {
     expect(record.props).toEqual({ default: true, aside: { title: 'a' } })
   })
 
+  it('sets props on views named like Object.prototype members', () => {
+    const record = mergeRouteRecordViews(
+      { props: { toString: false } },
+      {
+        constructor: { props: true },
+        toString: { props: true },
+      }
+    )
+    expect(record.props).toEqual({ constructor: true, toString: false })
+  })
+
   it('merges meta of all the pages', () => {
     const record = mergeRouteRecordViews(
       { meta: { a: 1 } },
@@ -179,6 +190,15 @@ describe('mergeRouteRecordViews', () => {
       }
     )
     expect(record.meta).toEqual({ a: 1, b: 2, c: 3 })
+  })
+
+  it('merges the build-time edits last', () => {
+    const record = mergeRouteRecordViews(
+      { meta: { a: 1, title: 'block' } },
+      { default: { meta: { b: 2, title: 'page' } } },
+      { meta: { title: 'edit' } }
+    )
+    expect(record.meta).toEqual({ a: 1, b: 2, title: 'edit' })
   })
 
   it('keeps other properties of the page', () => {

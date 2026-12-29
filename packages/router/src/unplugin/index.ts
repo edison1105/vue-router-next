@@ -17,6 +17,7 @@ import { createViteContext } from './core/vite'
 import { join } from 'pathe'
 import { appendExtensionListToPattern } from './core/utils'
 import { createAutoExportPlugin } from '../experimental/data-loaders/auto-exports'
+import { diagnostics } from './diagnostics'
 
 export type {
   Options,
@@ -37,14 +38,60 @@ export type {
 
 export { DEFAULT_OPTIONS }
 
+export {
+  compileFilePathMatcher,
+  compileHashMatcher,
+  compileQueryMatcher,
+  compileStringPathMatcher,
+  compileTreeNodeMatcher,
+} from './codegen/compilePathMatcher'
+export { createRootTreeNode, createRouteTree } from './core/tree'
+export type { CreateRouteTreeOptions, RouteTree } from './core/tree'
+export type {
+  CompileFilePathMatcherOptions,
+  CompileParamParsersOptions,
+  CompileStringPathMatcherOptions,
+  CompiledParamMatcher,
+  CompiledPathMatcher,
+} from './codegen/compilePathMatcher'
+export {
+  generateParamParserDeclarations,
+  getParamParserKind,
+} from './codegen/generateParamParsers'
+export type {
+  ParamParserDeclarations,
+  ParamParserEntry,
+  ParamParserImport,
+  ParamParserKind,
+  ParamParserRegistry,
+} from './codegen/generateParamParsers'
+export { generateRouteTypes } from './codegen/generateDTS'
+export { generateResolverModule } from './codegen/generateResolverModule'
+export type { GenerateResolverModuleOptions } from './codegen/generateResolverModule'
+export type { PageComponentCodeGetter } from './codegen/generateRouteResolver'
+export {
+  extractDefinePageInfo,
+  transformPageComponent,
+} from './core/definePage'
+export type {
+  DefinePageInfo,
+  TransformPageComponentOptions,
+  TransformPageComponentResult,
+} from './core/definePage'
+export type { GenerateRouteTypesOptions } from './codegen/generateDTS'
+export { comparePathScore } from '../experimental/route-resolver/matchers/path-score'
+
 export { AutoExportLoaders } from '../experimental/data-loaders/auto-exports'
 export type { AutoExportLoadersOptions } from '../experimental/data-loaders/auto-exports'
 
 export default createUnplugin<Options | undefined>((opt = {}, meta) => {
   const options = resolveOptions({ ...opt, _framework: meta.framework })
+  if (opt.caseSensitive == null) diagnostics.VUE_ROUTER_B0030()
   const ctx = createRoutesContext(options)
   // watchers only update a dev server, builds close them in `buildEnd()`
   let isDevServer = false
+  // sourcemaps are only needed in dev or in builds that emit them
+  let needsSourcemap = true
 
   function getVirtualId(id: string) {
     if (options._inspect) return id
@@ -109,7 +156,9 @@ export default createUnplugin<Options | undefined>((opt = {}, meta) => {
         },
         handler(code, id) {
           // remove the `definePage()` from the file or isolate it
-          return ctx.definePageTransform(code, id)
+          return ctx.definePageTransform(code, id, {
+            sourcemap: needsSourcemap,
+          })
         },
       },
 
@@ -156,6 +205,17 @@ export default createUnplugin<Options | undefined>((opt = {}, meta) => {
 
       // for HMR
       vite: {
+        configResolved(config) {
+          // vitejs/vite#24337: skip sourcemaps in builds that don't emit them.
+          // Any environment may enable them (e.g. SSR), so check all of them.
+          needsSourcemap =
+            config.command !== 'build' ||
+            !!config.build.sourcemap ||
+            Object.values(config.environments).some(
+              env => !!env.build.sourcemap
+            )
+        },
+
         configureServer(server) {
           isDevServer = true
           // Cast needed: Vite version differences in monorepo

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   MatcherPatternPathStatic,
   MatcherPatternPathDynamic,
@@ -26,11 +26,23 @@ describe('MatcherPatternPathStatic', () => {
       expect(pattern.match('/')).toBe(null)
     })
 
-    it('is case insensitive', () => {
+    it('is case sensitive by default', () => {
       const pattern = new MatcherPatternPathStatic('/Team')
+      expect(pattern.match('/Team')).toEqual({})
+      expect(pattern.match('/team')).toBe(null)
+    })
+
+    it('can be case insensitive', () => {
+      const pattern = new MatcherPatternPathStatic('/Team', true)
       expect(pattern.match('/team')).toEqual({})
       expect(pattern.match('/TEAM')).toEqual({})
       expect(pattern.match('/tEAm')).toEqual({})
+    })
+
+    it('keeps encoded characters when case insensitive', () => {
+      const pattern = new MatcherPatternPathStatic('/Caf%C3%A9', true)
+      expect(pattern.match('/caf%C3%A9')).toEqual({})
+      expect(pattern.match('/CAF%C3%A9')).toEqual({})
     })
 
     it('keeps a trailing slash', () => {
@@ -135,6 +147,17 @@ describe('MatcherPatternPathStar', () => {
 describe('MatcherPatternPathDynamic', () => {
   mockWarn()
 
+  it('is case sensitive without the i flag', () => {
+    const pattern = new MatcherPatternPathDynamic(
+      /^\/Teams\/([^/]+?)$/,
+      { teamId: [] },
+      ['Teams', 1]
+    )
+
+    expect(pattern.match('/Teams/A')).toEqual({ teamId: 'A' })
+    expect(pattern.match('/teams/A')).toBe(null)
+  })
+
   it('can have a trailing slash after a single param', () => {
     const pattern = new MatcherPatternPathDynamic(
       /^\/teams\/([^/]+?)\/$/i,
@@ -212,6 +235,35 @@ describe('MatcherPatternPathDynamic', () => {
     expect(pattern.build({ teamId: ['123'] })).toBe('/teams/123/')
     expect(pattern.build({ teamId: ['123', '456'] })).toBe('/teams/123/456/')
     expect(pattern.build({ teamId: [] })).toBe('/teams/')
+  })
+
+  it('can ignore the trailing slash', () => {
+    const pattern = new MatcherPatternPathDynamic(
+      /^\/teams(?:\/([^/]+?))?\/?$/i,
+      { teamId: [undefined, false, true] },
+      ['teams', 1],
+      null
+    )
+
+    expect(pattern.match('/teams/123')).toEqual({ teamId: '123' })
+    expect(pattern.match('/teams/123/')).toEqual({ teamId: '123' })
+    expect(pattern.match('/teams')).toEqual({ teamId: null })
+    expect(pattern.match('/teams/')).toEqual({ teamId: null })
+    expect(pattern.build({ teamId: '123' })).toBe('/teams/123')
+    expect(pattern.build({ teamId: null })).toBe('/teams')
+  })
+
+  it('can ignore the trailing slash of a static path', () => {
+    const pattern = new MatcherPatternPathDynamic(
+      /^\/teams\/?$/i,
+      {},
+      ['teams'],
+      null
+    )
+
+    expect(pattern.match('/teams')).toEqual({})
+    expect(pattern.match('/teams/')).toEqual({})
+    expect(pattern.build({})).toBe('/teams')
   })
 
   it('builds a path the regexp matches when an optional param is absent', () => {
@@ -345,7 +397,6 @@ describe('MatcherPatternPathDynamic', () => {
       | 'was-undefined'
       | `processed-${string}`
       // allow extra values that are impossible for tests
-      | null
       | ''
     >({
       get: v => {
@@ -403,9 +454,41 @@ describe('MatcherPatternPathDynamic', () => {
       expect(pattern.build({ teamId: '' })).toBe('/teams')
       expect(pattern.build({ teamId: 'was-null' })).toBe('/teams')
       expect(pattern.build({ teamId: 'processed-world' })).toBe('/teams/world')
-      // null is intentionally handled differently
-      expect(pattern.build({ teamId: null })).toBe('/teams/null')
       expect('VUE_ROUTER_R0122').toHaveBeenWarnedTimes(1)
+    })
+
+    it('does not pass a nullish optional param to set', () => {
+      const set = vi.fn((v: Set<string>) => [...v])
+      const pattern = new MatcherPatternPathDynamic(
+        /^\/teams(?:\/(.+?))?$/i,
+        {
+          ids: [
+            defineParamParserRaw<Set<string>>({
+              get: v => new Set(v == null ? [] : Array.isArray(v) ? v : [v]),
+              set,
+            }),
+            true,
+            true,
+          ],
+        },
+        ['teams', 1]
+      )
+
+      expect(
+        pattern.build(
+          // @ts-expect-error: ids is required
+          {}
+        )
+      ).toBe('/teams')
+      expect(
+        pattern.build({
+          // @ts-expect-error: parser does not accept null
+          ids: null,
+        })
+      ).toBe('/teams')
+      expect(set).not.toHaveBeenCalled()
+      expect(pattern.build({ ids: new Set(['a', 'b']) })).toBe('/teams/a/b')
+      expect(set).toHaveBeenCalledTimes(1)
     })
   })
 })

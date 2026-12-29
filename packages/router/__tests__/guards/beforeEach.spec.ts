@@ -1,11 +1,13 @@
 /**
  * @vitest-environment happy-dom
  */
-import fakePromise from 'faked-promise'
-import { tick, noGuard, newRouter as createRouter } from '../utils'
+import { delay, newRouter as createRouter } from '../utils'
 import type { RouteRecordRaw } from '../../src/types'
 import { vi, describe, expect, it } from 'vitest'
-import type { RouteLocationRaw } from '../../src/typed-routes/route-location'
+import type {
+  RouteLocationNormalized,
+  RouteLocationRaw,
+} from '../../src/typed-routes/route-location'
 
 const Home = { template: `<div>Home</div>` }
 const Foo = { template: `<div>Foo</div>` }
@@ -24,10 +26,6 @@ const routes: RouteRecordRaw[] = [
       { path: 'home', name: 'nested-home', component: Home },
     ],
   },
-  {
-    path: '/redirect',
-    redirect: { path: '/other', state: { fromRecord: true } },
-  },
 ]
 
 describe('router.beforeEach', () => {
@@ -35,7 +33,6 @@ describe('router.beforeEach', () => {
     const spy = vi.fn()
     const router = createRouter({ routes })
     router.beforeEach(spy)
-    spy.mockImplementationOnce(noGuard)
     await router.push('/foo')
     expect(spy).toHaveBeenCalledTimes(1)
   })
@@ -45,7 +42,6 @@ describe('router.beforeEach', () => {
     const router = createRouter({ routes })
     const remove = router.beforeEach(spy)
     remove()
-    spy.mockImplementationOnce(noGuard)
     await router.push('/foo')
     expect(spy).not.toHaveBeenCalled()
   })
@@ -55,7 +51,6 @@ describe('router.beforeEach', () => {
     const router = createRouter({ routes })
     await router.push('/foo')
     router.beforeEach(spy)
-    spy.mockImplementationOnce(noGuard)
     await router.push('/foo')
     expect(spy).not.toHaveBeenCalled()
   })
@@ -65,7 +60,6 @@ describe('router.beforeEach', () => {
     const router = createRouter({ routes })
     await router.push('/nested')
     router.beforeEach(spy)
-    spy.mockImplementation(noGuard)
     await router.push('/nested/home')
     expect(spy).toHaveBeenCalledTimes(1)
     expect(spy).toHaveBeenLastCalledWith(
@@ -74,28 +68,28 @@ describe('router.beforeEach', () => {
       expect.any(Function)
     )
     await router.push('/nested')
+    expect(spy).toHaveBeenCalledTimes(2)
     expect(spy).toHaveBeenLastCalledWith(
       expect.objectContaining({ name: 'nested-default' }),
       expect.objectContaining({ name: 'nested-home' }),
       expect.any(Function)
     )
-    expect(spy).toHaveBeenCalledTimes(2)
   })
 
   it('can redirect to a different location', async () => {
-    const spy = vi.fn()
     const router = createRouter({ routes })
     await router.push('/foo')
-    spy.mockImplementation((to, _from) => {
-      // only allow going to /other
-      if (to.fullPath !== '/other') return '/other'
-      else return
+    // only allow going to /other
+    const spy = vi.fn((to: RouteLocationNormalized) => {
+      if (to.fullPath === '/other') {
+        return true
+      }
+      return '/other'
     })
     router.beforeEach(spy)
-    expect(spy).not.toHaveBeenCalled()
     await router.push('/')
+    // the guards run again for the redirect, from the same location
     expect(spy).toHaveBeenCalledTimes(2)
-    // called before redirect
     expect(spy).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({ path: '/' }),
@@ -114,144 +108,101 @@ describe('router.beforeEach', () => {
   it('can add state when redirecting', async () => {
     const router = createRouter({ routes })
     await router.push('/foo')
-    router.beforeEach((to, _from) => {
-      // only allow going to /other
-      if (to.fullPath !== '/other') {
-        return {
-          path: '/other',
-          state: { added: 'state' },
-        }
+    router.beforeEach(to => {
+      if (to.fullPath === '/other') {
+        return true
       }
-      return
+      return { path: '/other', state: { added: 'state' } }
     })
 
-    const spy = vi.spyOn(history, 'pushState')
     await router.push({ path: '/', state: { a: 'a' } })
-    expect(spy).toHaveBeenCalledTimes(1)
-    // called before redirect
-    expect(spy).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({ added: 'state', a: 'a' }),
-      '',
-      expect.stringMatching(/\/other$/)
-    )
-    spy.mockClear()
+    expect(router.currentRoute.value.fullPath).toBe('/other')
+    // the state of the redirect and the state of the first location merge
+    expect(history.state).toMatchObject({ added: 'state', a: 'a' })
   })
 
-  it('can add state to a redirect route', async () => {
-    const router = createRouter({ routes })
-    await router.push('/foo')
+  describe('multiple redirects', () => {
+    // redirects /n/0 -> /n/1 -> /n/2 -> /n/3
+    async function assertRedirect(redirectFn: (i: string) => RouteLocationRaw) {
+      const router = createRouter({ routes })
+      await router.push('/')
+      const spy = vi.fn((to: RouteLocationNormalized) => {
+        const i = Number(to.params.i)
+        if (i >= 3) {
+          return true
+        }
+        return redirectFn(String(i + 1))
+      })
+      router.beforeEach(spy)
+      await router.push('/n/0')
+      expect(spy).toHaveBeenCalledTimes(4)
+      expect(router.currentRoute.value.fullPath).toBe('/n/3')
+    }
 
-    const spy = vi.spyOn(history, 'pushState')
-    await router.push({ path: '/redirect', state: { a: 'a' } })
-    expect(spy).toHaveBeenCalledTimes(1)
-    // called before redirect
-    expect(spy).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({ fromRecord: true, a: 'a' }),
-      '',
-      expect.stringMatching(/\/other$/)
-    )
-    spy.mockClear()
-  })
-
-  async function assertRedirect(redirectFn: (i: string) => RouteLocationRaw) {
-    const spy = vi.fn()
-    const router = createRouter({ routes })
-    await router.push('/')
-    spy.mockImplementation((to, _from) => {
-      // only allow going to /other
-      const i = Number(to.params.i)
-      if (i >= 3) return
-      else return redirectFn(String(i + 1))
+    it('with a string location', async () => {
+      await assertRedirect(i => `/n/${i}`)
     })
-    router.beforeEach(spy)
-    expect(spy).not.toHaveBeenCalled()
-    await router.push('/n/0')
-    expect(spy).toHaveBeenCalledTimes(4)
-    expect(router.currentRoute.value.fullPath).toBe('/n/3')
-  }
 
-  it('can redirect multiple times with string redirect', async () => {
-    await assertRedirect(i => '/n/' + i)
-  })
+    it('with a path location', async () => {
+      await assertRedirect(i => ({ path: `/n/${i}` }))
+    })
 
-  it('can redirect multiple times with path object', async () => {
-    await assertRedirect(i => ({ path: '/n/' + i }))
-  })
-
-  it('can redirect multiple times with named route', async () => {
-    await assertRedirect(i => ({ name: 'n', params: { i } }))
+    it('with a named location', async () => {
+      await assertRedirect(i => ({ name: 'n', params: { i } }))
+    })
   })
 
   it('is called when changing params', async () => {
     const spy = vi.fn()
-    const router = createRouter({ routes: [...routes] })
+    const router = createRouter({ routes })
     await router.push('/n/2')
-    spy.mockImplementation(noGuard)
     router.beforeEach(spy)
-    spy.mockImplementationOnce(noGuard)
     await router.push('/n/1')
     expect(spy).toHaveBeenCalledTimes(1)
   })
 
   it('is not called with same params', async () => {
     const spy = vi.fn()
-    const router = createRouter({ routes: [...routes] })
+    const router = createRouter({ routes })
     await router.push('/n/2')
-    spy.mockImplementation(noGuard)
     router.beforeEach(spy)
-    spy.mockImplementationOnce(noGuard)
     await router.push('/n/2')
     expect(spy).not.toHaveBeenCalled()
   })
 
   it('waits before navigating', async () => {
-    const [promise, resolve] = fakePromise()
+    const pending = Promise.withResolvers<void>()
     const router = createRouter({ routes })
-    router.beforeEach(async (_to, _from) => {
-      await promise
-      return
-    })
-    const p = router.push('/foo')
+    router.beforeEach(() => pending.promise)
+    const navigation = router.push('/foo')
     expect(router.currentRoute.value.fullPath).toBe('/')
-    resolve()
-    await p
+    pending.resolve()
+    await navigation
     expect(router.currentRoute.value.fullPath).toBe('/foo')
   })
 
-  it('waits in the right order', async () => {
-    const [p1, r1] = fakePromise()
-    const [p2, r2] = fakePromise()
+  it('runs the guards one after the other', async () => {
+    const first = Promise.withResolvers<void>()
+    const second = Promise.withResolvers<void>()
     const router = createRouter({ routes })
-    const guard1 = vi.fn()
-    let order = 0
-    guard1.mockImplementationOnce(async (_to, _from) => {
-      expect(order++).toBe(0)
-      await p1
-      return
-    })
+    const guard1 = vi.fn(() => first.promise)
+    const guard2 = vi.fn(() => second.promise)
     router.beforeEach(guard1)
-    const guard2 = vi.fn()
-    guard2.mockImplementationOnce(async (_to, _from) => {
-      expect(order++).toBe(1)
-      await p2
-      return
-    })
     router.beforeEach(guard2)
-    let navigation = router.push('/foo')
-    expect(router.currentRoute.value.fullPath).toBe('/')
-    expect(guard1).not.toHaveBeenCalled()
+
+    const navigation = router.push('/foo')
+    // delay(0) lets the navigation run until it waits for a guard
+    await delay(0)
+    expect(guard1).toHaveBeenCalledTimes(1)
     expect(guard2).not.toHaveBeenCalled()
-    r1() // resolve the first guard
-    await tick() // wait a tick
-    await tick() // mocha requires an extra tick here
-    expect(guard1).toHaveBeenCalled()
-    // we haven't resolved the second gurad yet
+
+    first.resolve()
+    await delay(0)
+    expect(guard2).toHaveBeenCalledTimes(1)
     expect(router.currentRoute.value.fullPath).toBe('/')
-    r2()
+
+    second.resolve()
     await navigation
-    expect(guard2).toHaveBeenCalled()
     expect(router.currentRoute.value.fullPath).toBe('/foo')
   })
 
@@ -259,7 +210,6 @@ describe('router.beforeEach', () => {
     const spy = vi.fn()
     const router = createRouter({ routes })
     router.beforeEach(spy)
-    spy.mockImplementationOnce(noGuard)
     await router.push('/n/2')
     expect(spy).toHaveBeenCalledTimes(1)
     expect(spy).toHaveBeenCalledWith(

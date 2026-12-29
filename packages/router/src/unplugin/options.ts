@@ -1,4 +1,5 @@
-import { isPackageExists as isPackageInstalled } from 'local-pkg'
+import { createRequire } from 'node:module'
+import { resolve as resolveNodePath } from 'node:path'
 import { getFileBasedRouteName, isArray } from './core/utils'
 import { diagnostics } from './diagnostics'
 import type { TreeNode } from './core/tree'
@@ -7,6 +8,28 @@ import type { EditableTreeNode } from './core/extendRoutes'
 import { type ParseSegmentOptions } from './core/treeNodeValue'
 import { type _Awaitable } from './utils'
 import type { UnpluginContextMeta } from 'unplugin'
+
+/**
+ * Checks if a package can be resolved from `root`.
+ *
+ * @internal
+ */
+export function isPackageInstalled(
+  name: string,
+  root = process.cwd()
+): boolean {
+  const req = createRequire(resolveNodePath(root, 'package.json'))
+  try {
+    req.resolve(`${name}/package.json`)
+    return true
+  } catch {}
+  try {
+    req.resolve(name)
+    return true
+  } catch {
+    return false
+  }
+}
 
 /**
  * Options for a routes folder.
@@ -231,7 +254,42 @@ export interface Options {
   pathParser?: ParseSegmentOptions
 
   /**
-   * Whether to watch the files for changes.
+   * Match paths case sensitively in the experimental resolver. Not setting it
+   * warns because the default will change to `true` in the next major. Without
+   * the experimental resolver, use the `sensitive` option of `createRouter()`.
+   * Percent-encoded characters must use uppercase hex digits (`%C3%A9`, not
+   * `%c3%a9`), as browsers do when they encode URLs.
+   *
+   * @default `false`
+   */
+  caseSensitive?: boolean
+
+  /**
+   * How the generated resolver (`vue-router/auto-resolver`) handles trailing
+   * slashes. `'always'` only matches paths with a trailing slash, `'never'`
+   * only matches paths without one, and `'ignore'` matches both. Built paths
+   * have a trailing slash only with `'always'`. Catch-all routes ignore this
+   * option. The router never redirects: do it yourself if needed.
+   *
+   * @default `'never'`
+   */
+  trailingSlash?: 'always' | 'never' | 'ignore'
+
+  /**
+   * Resolver generated in `vue-router/auto-resolver`. `'fixed'` uses
+   * `createFixedResolver()`. `'dynamic'` uses `createDynamicResolver()`:
+   * it allows adding and removing routes at runtime with
+   * `resolver.addRoute()` and `resolver.removeRoute()`. Routes added at
+   * runtime are not typed.
+   *
+   * @default `'fixed'`
+   */
+  resolver?: 'fixed' | 'dynamic'
+
+  /**
+   * Whether to watch the files for changes. This uses the watcher of the Vite
+   * dev server, so the `server.watch` option of Vite applies: by default, files
+   * in `node_modules` are not watched.
    *
    * Defaults to `true` unless the `CI` environment variable is set.
    *
@@ -316,8 +374,31 @@ export const DEFAULT_OPTIONS = {
     dotNesting: true,
   },
   watch: !process.env.CI,
+  caseSensitive: false,
+  trailingSlash: 'never',
+  resolver: 'fixed',
   experimental: {},
 } satisfies Options
+
+/**
+ * Minimal watcher interface compatible with Vite's `server.watcher`.
+ *
+ * @internal
+ */
+export interface FileWatcher {
+  on(
+    event: 'add' | 'change' | 'unlink',
+    listener: (filePath: string) => void
+  ): unknown
+  off(
+    event: 'add' | 'change' | 'unlink',
+    listener: (filePath: string) => void
+  ): unknown
+  add(path: string): unknown
+  getMaxListeners(): number
+  setMaxListeners(count: number): unknown
+  options?: { cwd?: string }
+}
 
 /**
  * Expected server context provided to hooks.
@@ -350,6 +431,11 @@ export interface ServerContext {
    * Triggers a full page reload.
    */
   reload: () => void
+
+  /**
+   * Filesystem watcher of the dev server. Files are not watched without it.
+   */
+  watcher?: FileWatcher
 }
 
 function normalizeRoutesFolderOption(routesFolder: RoutesFolder) {

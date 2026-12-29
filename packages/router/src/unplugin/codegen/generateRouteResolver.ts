@@ -1,67 +1,26 @@
 import { getDefinePageImportId } from '../core/moduleConstants'
-import { PrefixTree, type TreeNode } from '../core/tree'
-import type { ImportsMap } from '../core/utils'
+import { createRootTreeNode, TreeNode } from '../core/tree'
+import { joinPath, type ImportsMap } from '../core/utils'
+import { isTreeQueryParam, type TreePathParam } from '../core/treeNodeValue'
 import { type ResolvedOptions } from '../options'
-import { encodeImportIdentifierPart, toStringLiteral, ts } from '../utils'
-import type { ParamParsersMap } from './generateParamParsers'
+import {
+  encodeImportIdentifierPart,
+  isAbsolutePath,
+  toStringLiteral,
+  ts,
+} from '../utils'
+import type { ParamParserRegistry } from './generateParamParsers'
 import {
   generatePathParamsOptions,
   generateParamParserOptions,
-  generateNormalizedParamParsersDeclarations,
+  generateParamParserDeclarations,
   collectUsedParamParserNames,
+  getParserEntry,
+  getQueryParserVarName,
 } from './generateParamParsers'
 import { generatePageImport, formatMeta } from './generateRouteRecords'
 import { diagnostics } from '../diagnostics'
-
-/**
- * Compare two score sub-arrays element by element.
- * Ported from pathParserRanker.ts compareScoreArray.
- */
-function compareScoreArray(a: number[], b: number[]): number {
-  let i = 0
-  while (i < a.length && i < b.length) {
-    const diff = b[i] - a[i]
-    if (diff) return diff
-    i++
-  }
-
-  // if the shorter array is a pure static segment, it should sort first
-  // otherwise sort the longer segment first
-  if (a.length < b.length) {
-    return a.length === 1 && a[0] === 300 ? -1 : 1
-  } else if (a.length > b.length) {
-    return b.length === 1 && b[0] === 300 ? 1 : -1
-  }
-
-  return 0
-}
-
-function isLastScoreNegative(score: number[][]): boolean {
-  const last = score[score.length - 1]
-  return score.length > 0 && last[last.length - 1] < 0
-}
-
-/**
- * Compare two score arrays for sorting routes by priority.
- * Ported from pathParserRanker.ts comparePathParserScore.
- */
-function compareRouteScore(a: number[][], b: number[][]): number {
-  let i = 0
-  while (i < a.length && i < b.length) {
-    const comp = compareScoreArray(a[i], b[i])
-    if (comp) return comp
-    i++
-  }
-
-  // handle wildcard (splat) routes
-  if (Math.abs(b.length - a.length) === 1) {
-    if (isLastScoreNegative(a)) return 1
-    if (isLastScoreNegative(b)) return -1
-  }
-
-  // more segments = more specific = sort first
-  return b.length - a.length
-}
+import { comparePathScore } from '../../experimental/route-resolver/matchers/path-score'
 
 interface GenerateRouteResolverState {
   id: number
@@ -74,50 +33,88 @@ interface GenerateRouteResolverState {
 
 const ROUTE_RECORD_VAR_PREFIX = '__route_'
 
+/**
+ * Returns the code of the component of a view, e.g. `() => import('./page.vue')`,
+ * or `undefined` to use the default one.
+ *
+ * @param filePath - file path of the view
+ * @param viewName - name of the view, e.g. `default`
+ * @param node - tree node that renders the view
+ */
+export type PageComponentCodeGetter = (
+  filePath: string,
+  viewName: string,
+  node: TreeNode
+) => string | undefined
+
+/**
+ * An alias path of an ancestor. Descendants get a copy of their record under it.
+ */
+interface AliasParent {
+  /** node with the path of the ancestor in this alias */
+  pathNode: TreeNode
+  /** nearest record in this alias */
+  parentVar: string | null | undefined
+  /** nearest record with a path in this alias */
+  pathParent: PathParent | undefined
+}
+
+/**
+ * A record with a path and its node.
+ */
+interface PathParent {
+  varName: string
+  node: TreeNode
+}
+
 export function generateRouteResolver(
-  tree: PrefixTree,
+  tree: TreeNode,
   options: ResolvedOptions,
   importsMap: ImportsMap,
-  paramParsersMap: ParamParsersMap
+  paramParsersMap: ParamParserRegistry,
+  pageComponent?: PageComponentCodeGetter
 ): string {
-  // restrict imports + normalized declarations to parsers actually referenced
-  // by a route, so unused parser files don't get pulled into the bundle
-  const usedParserNames = collectUsedParamParserNames(tree)
-  const usedParamParsersMap: ParamParsersMap = new Map(
-    Array.from(paramParsersMap).filter(([key]) => usedParserNames.has(key))
-  )
-
   const state: GenerateRouteResolverState = { id: 0, matchableRecords: [] }
   const records = tree.getChildrenSorted().map(node =>
     generateRouteRecord({
       node,
       parentVar: null,
-      parentNode: null,
       state,
       options,
       importsMap,
-      paramParsersMap: usedParamParsersMap,
+      paramParsersMap,
+      pageComponent,
     })
   )
 
-  importsMap.add('vue-router/experimental', 'createFixedResolver')
+  const dynamicResolver = options.resolver === 'dynamic'
+  const createResolver = dynamicResolver
+    ? 'createDynamicResolver'
+    : 'createFixedResolver'
+  importsMap.add('vue-router/experimental', createResolver)
   importsMap.add('vue-router/experimental', 'MatcherPatternPathStatic')
   importsMap.add('vue-router/experimental', 'MatcherPatternPathDynamic')
   importsMap.add('vue-router/experimental', 'normalizeRouteRecord')
 
-  const normalizedDeclarations = generateNormalizedParamParsersDeclarations(
-    usedParamParsersMap,
-    importsMap
-  )
+  // only the parsers referenced by a route, so unused parser files don't get
+  // pulled into the bundle
+  const { imports: parserImports, code: normalizedDeclarations } =
+    generateParamParserDeclarations(
+      paramParsersMap,
+      collectUsedParamParserNames(tree, paramParsersMap)
+    )
+  for (const { from, name, as } of parserImports) {
+    importsMap.add(from, { name, as })
+  }
 
   return ts`
 ${normalizedDeclarations ? normalizedDeclarations + '\n\n' : ''}${records.join('\n\n')}
 
-export const resolver = createFixedResolver([
+export const resolver = ${createResolver}([
 ${state.matchableRecords
   .sort(
     (a, b) =>
-      compareRouteScore(a.score, b.score) ||
+      comparePathScore(a.score, b.score) ||
       // fallback to sorting by path depth to ensure consistent order between routes with the same score
       b.path.split('/').filter(Boolean).length -
         a.path.split('/').filter(Boolean).length
@@ -127,8 +124,24 @@ ${state.matchableRecords
       `  ${varName},  ${' '.repeat(String(state.id).length - varName.length + ROUTE_RECORD_VAR_PREFIX.length)}// ${path}`
   )
   .join('\n')}
-])
+]${dynamicResolver ? generateClassicPathOptions(options) : ''})
 `
+}
+
+/**
+ * Generates the options of `createDynamicResolver()` so string paths added at
+ * runtime match like the generated ones.
+ */
+function generateClassicPathOptions({
+  caseSensitive,
+  trailingSlash,
+}: ResolvedOptions): string {
+  const entries = [
+    caseSensitive && 'caseSensitive: true',
+    trailingSlash !== 'never' &&
+      `trailingSlash: ${toStringLiteral(trailingSlash)}`,
+  ].filter(Boolean)
+  return entries.length ? `, { ${entries.join(', ')} }` : ''
 }
 
 /**
@@ -137,25 +150,36 @@ ${state.matchableRecords
 export function generateRouteRecord({
   node,
   parentVar,
-  parentNode,
   state,
   options,
   importsMap,
   paramParsersMap,
+  pageComponent,
+  aliasParents = [],
+  pathParent,
 }: {
   node: TreeNode
   parentVar: string | null | undefined
-  parentNode: TreeNode | null | undefined
+  aliasParents?: AliasParent[]
+  /** nearest record with a path, can be above `parentVar` */
+  pathParent?: PathParent
   state: GenerateRouteResolverState
   options: ResolvedOptions
   importsMap: ImportsMap
-  paramParsersMap: ParamParsersMap
+  paramParsersMap: ParamParserRegistry
+  pageComponent?: PageComponentCodeGetter
 }): string {
   const isMatchable = node.isMatchable()
 
-  // we want to skip adding routes that add no options (components, meta, props, etc)
-  // that simplifies the generated tree
-  const shouldSkipNode = !isMatchable && !node.meta && !node.hasComponents
+  const queryProperty = generateRouteRecordQuery({
+    node,
+    importsMap,
+    paramParsersMap,
+  })
+
+  // skip pass-through routes with nothing for children to inherit (hash is not inherited)
+  const shouldSkipNode =
+    !node.hasComponents && !Object.keys(node.meta).length && !queryProperty
 
   let varName: string | null = null
   let recordDeclaration = ''
@@ -182,7 +206,8 @@ export function generateRouteRecord({
       node,
       '  ',
       options.importMode,
-      importsMap
+      importsMap,
+      pageComponent
     )
 
     if (isMatchable) {
@@ -199,11 +224,6 @@ export function generateRouteRecord({
         : `/* (removed) name: false */`
     }
 
-    const queryProperty = generateRouteRecordQuery({
-      node,
-      importsMap,
-      paramParsersMap,
-    })
     const hashProperty = generateRouteRecordHash({
       node,
       importsMap,
@@ -211,17 +231,17 @@ export function generateRouteRecord({
     })
     const routeRecordObject = `{
   ${recordName}
-  ${generateRouteRecordPath({ node, importsMap, paramParsersMap, parentVar, parentNode })}${
+  ${generateRouteRecordPath({ node, importsMap, paramParsersMap, pathParent })}${
     queryProperty ? `\n  ${queryProperty}` : ''
   }${hashProperty ? `\n  ${hashProperty}` : ''}${formatMeta(node, '  ')}
-  ${recordComponents}${parentVar ? `\n  parent: ${parentVar},` : ''}
+  ${recordComponents}${generateRouteRecordProps(node)}${parentVar ? `\n  parent: ${parentVar},` : ''}
 }`
 
     recordDeclaration =
       definePageDataList.length > 0
         ? `
 const ${varName} = normalizeRouteRecord(
-  ${generateRouteRecordMerge(routeRecordObject, definePageDataList, importsMap)}
+  ${generateRouteRecordMerge(routeRecordObject, definePageDataList, importsMap, node.value.edits)}
 )
 `
         : `
@@ -234,38 +254,64 @@ const ${varName} = normalizeRouteRecord(${routeRecordObject})
             .join('\n')
   }
 
-  // Generate alias records for each alias path
   let aliasDeclarations = ''
-  const aliases = node.value.overrides.alias
-  if (varName && isMatchable && aliases && aliases.length > 0) {
-    for (const aliasPath of aliases) {
+  const childAliasParents: AliasParent[] = []
+  const addAlias = (pathNode: TreeNode, aliasParent?: AliasParent) => {
+    let aliasParentVar = aliasParent ? aliasParent.parentVar : parentVar
+    let aliasPathParent = aliasParent ? aliasParent.pathParent : pathParent
+    if (varName) {
       const aliasVarName = `${ROUTE_RECORD_VAR_PREFIX}${state.id++}`
-
-      const tempTree = new PrefixTree(options)
-      // FIXME: should always remove the first character since they all must start with a slash
-      const strippedAlias = aliasPath.replace(/^\//, '')
-      // TODO: allow the new file based syntax
-      const tempNode = tempTree.insertParsedPath(strippedAlias)
-
-      const aliasPathCode = generatePathCode(
-        tempNode,
+      const aliasPath = generateRouteRecordPath({
+        node,
+        pathNode,
         importsMap,
-        paramParsersMap
-      )
-
-      const aliasRecordObject = `{
-  ...${varName},
-  ${aliasPathCode}
-  aliasOf: ${varName},
-}`
-
-      aliasDeclarations += `\nconst ${aliasVarName} = normalizeRouteRecord(${aliasRecordObject})`
-
-      state.matchableRecords.push({
-        path: tempNode.fullPath,
-        varName: aliasVarName,
-        score: tempNode.score,
+        paramParsersMap,
+        pathParent: aliasPathParent,
       })
+      aliasDeclarations += `
+const ${aliasVarName} = normalizeRouteRecord({
+  ...${varName},${aliasPath && `\n  ${aliasPath}`}${aliasParent?.parentVar ? `\n  parent: ${aliasParent.parentVar},` : ''}
+  aliasOf: ${varName},
+})`
+      if (isMatchable) {
+        state.matchableRecords.push({
+          path: pathNode.fullPath,
+          varName: aliasVarName,
+          score: pathNode.score,
+        })
+      }
+      aliasParentVar = aliasVarName
+      if (node.hasComponents) {
+        aliasPathParent = { varName: aliasVarName, node: pathNode }
+      }
+    }
+    childAliasParents.push({
+      pathNode,
+      parentVar: aliasParentVar,
+      pathParent: aliasPathParent,
+    })
+  }
+  const createAliasNode = (alias: string, parent: TreeNode | undefined) => {
+    const isAbsolute = isAbsolutePath(alias)
+    return new TreeNode(
+      options,
+      isAbsolute ? alias.slice(1) : alias,
+      isAbsolute ? createRootTreeNode(options) : parent,
+      { ...options.pathParser, format: 'path' }
+    )
+  }
+
+  // this node under each alias of its ancestors
+  for (const aliasParent of aliasParents) {
+    addAlias(node.copyUnder(aliasParent.pathNode), aliasParent)
+  }
+  // the aliases of this node, relative ones also under each alias of its ancestors
+  for (const alias of node.value.alias) {
+    addAlias(createAliasNode(alias, node.parent))
+    if (!isAbsolutePath(alias)) {
+      for (const aliasParent of aliasParents) {
+        addAlias(createAliasNode(alias, aliasParent.pathNode), aliasParent)
+      }
     }
   }
 
@@ -274,12 +320,14 @@ const ${varName} = normalizeRouteRecord(${routeRecordObject})
       node: child,
       // If we skipped this node, pass the parent var from above, otherwise use our var
       parentVar: shouldSkipNode ? parentVar : varName,
-      // Track the actual node that parentVar represents
-      parentNode: shouldSkipNode ? parentNode : node,
       state,
       options,
       importsMap,
       paramParsersMap,
+      pageComponent,
+      aliasParents: childAliasParents,
+      pathParent:
+        varName && node.hasComponents ? { varName, node } : pathParent,
     })
   )
   return (
@@ -316,7 +364,8 @@ function generateRouteRecordComponent(
   node: TreeNode,
   indentStr: string,
   importMode: ResolvedOptions['importMode'],
-  importsMap: ImportsMap
+  importsMap: ImportsMap,
+  pageComponent?: PageComponentCodeGetter
 ): string {
   // avoid generating an empty components object
   if (!node.hasComponents) {
@@ -328,30 +377,48 @@ function generateRouteRecordComponent(
 ${files
   .map(
     ([key, path]) =>
-      `${indentStr + '  '}${toStringLiteral(key)}: ${generatePageImport(path, importMode, importsMap)}`
+      `${indentStr + '  '}${toStringLiteral(key)}: ${pageComponent?.(path, key, node) ?? generatePageImport(path, importMode, importsMap)}`
   )
   .join(',\n')}
 ${indentStr}},`
 }
 
 /**
- * Generates the dynamic/static `path: ...` property from a TreeNode.
+ * Generates the `new MatcherPatternPath*()` expression of a TreeNode.
+ *
+ * @param parserParams - params to take the parsers from, by name
  */
-function generatePathCode(
+export function generatePathMatcher(
   node: TreeNode,
   importsMap: ImportsMap,
-  paramParsersMap: ParamParsersMap
+  paramParsersMap: ParamParserRegistry,
+  parserParams?: TreePathParam[]
 ): string {
-  const params = node.pathParams
-  if (params.length > 0) {
-    return `path: new MatcherPatternPathDynamic(
+  const { trailingSlash } = node.options
+  if (node.isDynamicPath) {
+    return `new MatcherPatternPathDynamic(
     ${node.regexp},
-    ${generatePathParamsOptions(params, importsMap, paramParsersMap)},
+    ${generatePathParamsOptions(node.pathParams, importsMap, paramParsersMap, parserParams)},
     ${JSON.stringify(node.matcherPatternPathDynamicParts)},
-    ${node.endsWithSplat ? 'null,' : '/* trailingSlash */'}
-  ),`
+    ${node.endsWithSplat || trailingSlash === 'ignore' ? 'null,' : trailingSlash === 'always' ? 'true,' : '/* trailingSlash */'}
+  )`
   } else {
-    return `path: new MatcherPatternPathStatic(${toStringLiteral(node.fullPath)}),`
+    // unlike `fullPath`, the parts have no escapes, e.g. `\:`
+    const path =
+      '/' +
+      node.matcherPatternPathDynamicParts
+        .map(part => (Array.isArray(part) ? part.join('') : part))
+        .join('/')
+    // case and trailing slash do not matter for the root path
+    const isRoot = node.fullPath === '/'
+    const args = [
+      toStringLiteral(trailingSlash === 'always' ? joinPath(path, '/') : path),
+      String(!isRoot && !node.options.caseSensitive),
+      !isRoot && trailingSlash === 'ignore' ? 'null' : 'false',
+    ]
+    // omit trailing default args to keep the generated code small
+    while (args.length > 1 && args.at(-1) === 'false') args.pop()
+    return `new MatcherPatternPathStatic(${args.join(', ')})`
   }
 }
 
@@ -360,57 +427,79 @@ function generatePathCode(
  */
 export function generateRouteRecordPath({
   node,
+  pathNode = node,
   importsMap,
   paramParsersMap,
-  parentVar,
-  parentNode,
+  pathParent,
 }: {
   node: TreeNode
+  /** node of the path, e.g. an alias of `node` */
+  pathNode?: TreeNode
   importsMap: ImportsMap
-  paramParsersMap: ParamParsersMap
-  parentVar?: string | null | undefined
-  parentNode?: TreeNode | null | undefined
+  paramParsersMap: ParamParserRegistry
+  /** nearest record with a path */
+  pathParent?: PathParent
 }) {
-  if (!node.isMatchable() && node.name) {
+  // pass-through records and groups are never matched
+  if (!node.hasComponents) {
     return ''
   }
 
-  // reuse the parent path matcher if it's exactly the same
-  // this allows defining index pages and letting the router
-  // recognize them by just checking the recorde.path === record.parent.path
-  // it's used for active route matching
-  // Compare against parentNode (which corresponds to parentVar) instead of node.parent
-  if (parentVar && parentNode && node.regexp === parentNode.regexp) {
-    return `path: ${parentVar}.path,`
+  // the same matcher as the parent marks an index child, for active links
+  if (pathParent?.node.regexp === pathNode.regexp) {
+    return `path: ${pathParent.varName}.path,`
   }
 
-  return generatePathCode(node, importsMap, paramParsersMap)
+  // alias paths have no parser syntax: take the parsers of `node`
+  return `path: ${generatePathMatcher(pathNode, importsMap, paramParsersMap, node.pathParams)},`
 }
 
 /**
  * Generates the `query` property of a route record for the static resolver.
  */
-export function generateRouteRecordQuery({
+export function generateRouteRecordQuery(options: {
+  node: TreeNode
+  importsMap: ImportsMap
+  paramParsersMap: ParamParserRegistry
+}): string {
+  const matchers = generateQueryMatchers(options)
+  return matchers && `query: ${matchers},`
+}
+
+/**
+ * Generates the array of query param matchers of a node, or `''` without
+ * query params.
+ */
+export function generateQueryMatchers({
   node,
   importsMap,
   paramParsersMap,
 }: {
   node: TreeNode
   importsMap: ImportsMap
-  paramParsersMap: ParamParsersMap
+  paramParsersMap: ParamParserRegistry
 }) {
   // each record only declares its own query params: the resolver matches the
-  // whole chain of records and merges them
-  const queryParams = node.value.queryParams
-  if (queryParams.length === 0) {
+  // whole chain of records and merges them in this order
+  const queryMatchers = node.value.queryMatchers.filter(
+    matcher =>
+      isTreeQueryParam(matcher) || getParserEntry(matcher, paramParsersMap)
+  )
+  if (queryMatchers.length === 0) {
     return ''
   }
 
-  importsMap.add('vue-router/experimental', 'MatcherPatternQueryParam')
+  if (queryMatchers.some(isTreeQueryParam)) {
+    importsMap.add('vue-router/experimental', 'MatcherPatternQueryParam')
+  }
 
-  return `query: [
-${queryParams
+  return `[
+${queryMatchers
   .map(param => {
+    if (param.type === 'query-parser') {
+      return `    ${getQueryParserVarName(param.parser)}`
+    }
+
     const parserOptions = generateParamParserOptions(
       param,
       importsMap,
@@ -420,7 +509,7 @@ ${queryParams
     // raw parsers receive the URL value as-is, so force array format to
     // guarantee they see the full set of values for the key.
     const isRawParser = !!(
-      param.parser && paramParsersMap.get(param.parser)?.isRaw
+      param.parser && paramParsersMap.get(param.parser)?.kind === 'raw'
     )
     const invalidFormatWarn =
       isRawParser &&
@@ -452,7 +541,22 @@ ${queryParams
     return `    ${invalidFormatWarn || ''}new MatcherPatternQueryParam(${args.join(', ')})`
   })
   .join(',\n')}
-  ],`
+  ]`
+}
+
+/**
+ * Generates the static `props` of the views of a node, e.g.
+ * `props: { default: true },`, or `''` if no view has static props.
+ */
+function generateRouteRecordProps(node: TreeNode): string {
+  const { props } = node.value.overrides
+  if (props != null && typeof props !== 'boolean') {
+    diagnostics.VUE_ROUTER_B0038({ path: node.fullPath })
+  }
+  const entries = Object.entries(node.props)
+  return entries.length
+    ? `\n  props: { ${entries.map(([view, value]) => `${toStringLiteral(view)}: ${value}`).join(', ')} },`
+    : ''
 }
 
 /**
@@ -461,7 +565,8 @@ ${queryParams
 function generateRouteRecordMerge(
   routeRecordObject: string,
   definePageDataList: Array<[viewName: string, importName: string]>,
-  importsMap: ImportsMap
+  importsMap: ImportsMap,
+  edits: TreeNode['value']['edits']
 ): string {
   if (definePageDataList.length === 0) {
     return routeRecordObject
@@ -483,18 +588,30 @@ ${indentedRouteObject},
 ${definePageDataList
   .map(([viewName, name]) => `      ${toStringLiteral(viewName)}: ${name},`)
   .join('\n')}
-    }
+    }${edits ? `,\n    ${JSON.stringify(edits)}` : ''}
   )`
 }
 
-export function generateRouteRecordHash({
+export function generateRouteRecordHash(options: {
+  node: TreeNode
+  importsMap: ImportsMap
+  paramParsersMap: ParamParserRegistry
+}): string {
+  const matcher = generateHashMatcher(options)
+  return matcher && `hash: ${matcher},`
+}
+
+/**
+ * Generates the hash param matcher of a node, or `''` without a hash param.
+ */
+export function generateHashMatcher({
   node,
   importsMap,
   paramParsersMap,
 }: {
   node: TreeNode
   importsMap: ImportsMap
-  paramParsersMap: ParamParsersMap
+  paramParsersMap: ParamParserRegistry
 }): string {
   const param = node.value.hashParams[0]
   if (!param) return ''
@@ -509,5 +626,5 @@ export function generateRouteRecordHash({
     args.push(param.defaultValue ?? 'undefined')
   }
   if (param.required) args.push('true')
-  return `hash: new MatcherPatternHashParam(${args.join(', ')}),`
+  return `new MatcherPatternHashParam(${args.join(', ')})`
 }

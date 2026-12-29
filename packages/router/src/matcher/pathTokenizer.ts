@@ -1,4 +1,5 @@
 import { isAbsolutePath } from '../utils'
+import { diagnostics } from '../diagnostics'
 
 export const enum TokenType {
   Static,
@@ -86,6 +87,13 @@ export function tokenizePath(path: string): Array<Token[]> {
   function consumeBuffer() {
     if (!buffer) return
 
+    const lastToken = segment[segment.length - 1]
+    if (lastToken?.type === TokenType.Param && lastToken.repeatable) {
+      throw __DEV__
+        ? diagnostics.VUE_ROUTER_R0131({ param: lastToken.value, path })
+        : new SyntaxError(`Invalid path "${path}"`)
+    }
+
     if (state === TokenizerState.Static) {
       segment.push({
         type: TokenType.Static,
@@ -96,10 +104,11 @@ export function tokenizePath(path: string): Array<Token[]> {
       state === TokenizerState.ParamRegExp ||
       state === TokenizerState.ParamRegExpEnd
     ) {
-      if (segment.length > 1 && (char === '*' || char === '+'))
-        crash(
-          `A repeatable param (${buffer}) must be alone in its segment. eg: '/:ids+.`
-        )
+      if (segment.length && (char === '*' || char === '+')) {
+        throw __DEV__
+          ? diagnostics.VUE_ROUTER_R0131({ param: buffer, path })
+          : new SyntaxError(`Invalid path "${path}"`)
+      }
       segment.push({
         type: TokenType.Param,
         value: buffer,

@@ -70,6 +70,7 @@ const esm = {
     'experimental/vapor': './src/experimental/vapor/index.ts',
     'experimental/pinia-colada':
       './src/experimental/data-loaders/entries/pinia-colada.ts',
+    'options-api': './src/experimental/options-api.ts',
   },
   platform: 'neutral',
   dts: true,
@@ -217,19 +218,22 @@ const unplugin = {
   },
 } satisfies InlineConfig
 
-// Volar plugin build configuration
+// Language plugins
 const volar = {
   format: ['cjs'] as const,
   name: 'volar',
   entry: {
     'volar/sfc-route-blocks': './src/volar/entries/sfc-route-blocks.ts',
     'volar/sfc-typed-router': './src/volar/entries/sfc-typed-router.ts',
+    'content-mapper/sfc-typed-router':
+      './src/content-mapper/sfc-typed-router.ts',
   },
   deps: {
     // these are part of volar core
-    neverBundle: ['@vue/language-core', 'muggle-string', 'pathe'],
+    neverBundle: ['@vue/language-core', 'pathe'],
   },
-  dts: true,
+  // Use VueCodegenPlugin from the installed mapper for TypeScript 7.
+  dts: { entry: 'src/volar/entries/*.ts' },
   sourcemap: false,
   outputOptions: {
     banner,

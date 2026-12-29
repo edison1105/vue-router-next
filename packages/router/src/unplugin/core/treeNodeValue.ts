@@ -1,11 +1,13 @@
-import type {
-  CustomRouteBlock,
-  CustomRouteBlockPathParamOptions,
+import {
+  QUERY_PARSERS_KEY,
+  type CustomRouteBlock,
+  type CustomRouteBlockPathParamOptions,
 } from './customBlock'
 import { joinPath, mergeRouteRecordOverride } from './utils'
 import { diagnostics } from '../diagnostics'
 import { encodePath } from '../../encoding'
 import { isAbsolutePath } from '../utils'
+import { Score } from '../../experimental/route-resolver/matchers/path-score'
 
 export const enum TreeNodeType {
   static,
@@ -28,12 +30,27 @@ export type PathSubSegment = string | TreePathParam
 export const CONVENTION_OVERRIDE_NAME = '@@convention'
 // internal name used for overrides done by the user at build time
 export const EDITS_OVERRIDE_NAME = '@@edits'
+// internal prefix used for the static `meta` of each file's `definePage()`
+const DEFINE_PAGE_META_OVERRIDE_NAME = '@@definePage:'
+
+/**
+ * Order in which overrides are merged: conventions first, then file overrides,
+ * then `definePage()` meta, and build-time edits last.
+ */
+function overrideRank(name: string) {
+  if (name === CONVENTION_OVERRIDE_NAME) return 0
+  if (name.startsWith(DEFINE_PAGE_META_OVERRIDE_NAME)) return 2
+  if (name === EDITS_OVERRIDE_NAME) return 3
+  return 1
+}
 
 interface ResolvedParams {
   pathSubSegments: PathSubSegment[][]
   pathParams: TreePathParam[]
   queryParams: TreeQueryParam[]
+  queryMatchers: TreeQueryMatcher[]
   hashParams: TreeHashParam[]
+  unknownPathParamNames: string[]
 }
 
 class _TreeNodeValueBase {
@@ -134,6 +151,22 @@ class _TreeNodeValueBase {
   }
 
   /**
+   * Query params and query parsers declared on this node, in declaration
+   * order. This does not include the ones of parent nodes.
+   */
+  get queryMatchers(): TreeQueryMatcher[] {
+    return this._resolveParams().queryMatchers
+  }
+
+  /**
+   * Query parsers listed in `params.query.$parsers` of this node, in order.
+   * This does not include the ones of parent nodes.
+   */
+  get queryParsers(): TreeQueryParser[] {
+    return this.queryMatchers.filter(isTreeQueryParser)
+  }
+
+  /**
    * Gets hash params declared on this node.
    */
   get hashParams(): TreeHashParam[] {
@@ -166,12 +199,24 @@ class _TreeNodeValueBase {
     return this._resolveParams().pathParams
   }
 
+  /**
+   * Names declared in `params.path` that are not params of the node path.
+   * Read it after all the edits, e.g. once `extendRoute()` is done.
+   *
+   * @internal
+   */
+  get unknownPathParamNames(): string[] {
+    return this._resolveParams().unknownPathParamNames
+  }
+
   private _resolveParams(): ResolvedParams {
     if (this._resolved) return this._resolved
 
     const { path: overridePath, params } = this.overrides
     const declaredPathParams = params?.path
     const pathParams: TreePathParam[] = []
+    // names in the file or the `path` override, not the edited ones
+    const paramNames = new Set<string>()
     const pathSubSegments = (
       overridePath == null
         ? this.pathSegment
@@ -184,6 +229,13 @@ class _TreeNodeValueBase {
     ).map(subSegments =>
       subSegments.map(subSegment => {
         if (typeof subSegment === 'string') return subSegment
+        if (subSegment.repeatable && subSegments.length > 1) {
+          diagnostics.VUE_ROUTER_B0029({
+            paramName: subSegment.paramName,
+            segment: this.rawSegment,
+          })
+        }
+        paramNames.add(subSegment.paramName)
         const declared = declaredPathParams?.[subSegment.paramName]
         // copies keep the file segments unchanged by edits
         const resolved = ParsedPathParam.resolve(
@@ -199,10 +251,18 @@ class _TreeNodeValueBase {
       })
     )
 
+    const queryMatchers = this._resolveQueryMatchers(params?.query)
+
     return (this._resolved = {
       pathSubSegments,
       pathParams,
-      queryParams: this._resolveQueryParams(params?.query),
+      // only for B0041. Not emitted here: `extendRoute()` can read the params,
+      // then add these names to the path. Emitted at codegen instead
+      unknownPathParamNames: Object.keys(declaredPathParams ?? {}).filter(
+        paramName => !paramNames.has(paramName)
+      ),
+      queryParams: queryMatchers.filter(isTreeQueryParam),
+      queryMatchers,
       hashParams: this._resolveHashParams(params?.hash),
     })
   }
@@ -246,16 +306,28 @@ class _TreeNodeValueBase {
     return changes
   }
 
-  private _resolveQueryParams(
+  private _resolveQueryMatchers(
     paramsQuery: NonNullable<CustomRouteBlock['params']>['query'] = {}
-  ): TreeQueryParam[] {
-    const queryParams: TreeQueryParam[] = []
+  ): TreeQueryMatcher[] {
+    const queryParams: TreeQueryMatcher[] = []
 
     for (var paramName in paramsQuery) {
       var config = paramsQuery[paramName]
       // shouldn't happen
       if (!config) continue
-      if (typeof config === 'string') {
+      if (Array.isArray(config)) {
+        // the types cannot reject a list on another key
+        if (paramName !== QUERY_PARSERS_KEY) {
+          diagnostics.VUE_ROUTER_B0042({
+            paramName,
+            segment: this.rawSegment,
+          })
+          continue
+        }
+        for (const parser of config) {
+          queryParams.push({ type: 'query-parser', parser })
+        }
+      } else if (typeof config === 'string') {
         queryParams.push({
           type: 'query',
           paramName,
@@ -311,8 +383,7 @@ class _TreeNodeValueBase {
     let value = ''
     // index.vue (home).vue
     if (!this.pathSegment) {
-      value +=
-        '<index>' + (this.rawSegment === 'index' ? '' : ' ' + this.rawSegment)
+      value += '<index>' + (this.isIndex ? '' : ' ' + this.rawSegment)
     } else {
       value += this.pathSegment
     }
@@ -336,20 +407,27 @@ class _TreeNodeValueBase {
     return this._type === TreeNodeType.group
   }
 
+  /**
+   * Whether this node is the index route of its parent, e.g. `index.vue` or
+   * an inserted empty path. A parsed `index` path is not.
+   */
+  get isIndex(): boolean {
+    return this.isStatic() && !this.pathSegment
+  }
+
   get overrides(): RouteRecordOverride {
     return (this._mergedOverrides ??= [...this._overrides.entries()]
-      .sort(([nameA], [nameB]) =>
-        nameA === nameB
-          ? 0
-          : // CONVENTION_OVERRIDE_NAME should always be first, EDITS_OVERRIDE_NAME should always be last
-            nameA === CONVENTION_OVERRIDE_NAME ||
-              (nameA !== EDITS_OVERRIDE_NAME &&
-                (nameA < nameB || nameB === EDITS_OVERRIDE_NAME))
-            ? -1
-            : 1
-      )
-      .reduce((acc, [_path, routeBlock]) => {
-        return mergeRouteRecordOverride(acc, routeBlock)
+      .sort(([nameA], [nameB]) => {
+        const rank = overrideRank(nameA) - overrideRank(nameB)
+        return rank || (nameA === nameB ? 0 : nameA < nameB ? -1 : 1)
+      })
+      .reduce((acc, [name, routeBlock]) => {
+        return mergeRouteRecordOverride(
+          acc,
+          routeBlock,
+          // `definePage()` meta replaces across named views, unlike route blocks
+          !name.startsWith(DEFINE_PAGE_META_OVERRIDE_NAME)
+        )
       }, {} as RouteRecordOverride))
   }
 
@@ -358,9 +436,69 @@ class _TreeNodeValueBase {
     this._resolved = null
   }
 
+  /**
+   * Static `props` of each view: the `props` edit if any, else the `props`
+   * of the file of the view. Only `true` and `false` are static.
+   *
+   * @internal
+   */
+  get viewProps(): Record<string, boolean> {
+    const edit = this._overrides.get(EDITS_OVERRIDE_NAME)?.props
+    // view names come from file names, e.g. `@constructor`
+    const props: Record<string, boolean> = Object.create(null)
+    for (const [view, filePath] of this.components) {
+      const value = edit ?? this._overrides.get(filePath)?.props
+      if (typeof value === 'boolean') props[view] = value
+    }
+    return props
+  }
+
+  /**
+   * Whether `meta` was replaced at build time, e.g. with `route.meta = {}` in
+   * `extendRoute()`. The runtime `definePage()` meta must then be dropped.
+   *
+   * @internal
+   */
+  _metaReplaced = false
+
+  /**
+   * `props` and `meta` set at build time, e.g. in `extendRoute()`. They are
+   * merged after the runtime `definePage()` data so they always win.
+   *
+   * @internal
+   */
+  get edits(): Pick<RouteRecordOverride, 'meta' | 'props'> | undefined {
+    const { meta, props } = this._overrides.get(EDITS_OVERRIDE_NAME) ?? {}
+    return meta || props != null ? { meta, props } : undefined
+  }
+
   setOverride(filePath: string, routeBlock: CustomRouteBlock | undefined) {
     this._overrides.set(filePath, routeBlock || {})
     this._resetOverrides()
+  }
+
+  /**
+   * Set the static `meta` extracted from the `definePage()` of a file.
+   * It replaces the meta of other files instead of deeply merging like route
+   * blocks, matching the runtime merge of named views.
+   */
+  setDefinePageMeta(filePath: string, meta: CustomRouteBlock['meta']) {
+    if (meta) {
+      this._overrides.set(DEFINE_PAGE_META_OVERRIDE_NAME + filePath, { meta })
+      this._resetOverrides()
+    } else {
+      this.removeDefinePageMeta(filePath)
+    }
+  }
+
+  /**
+   * Remove the static `meta` contributed by the `definePage()` of a file, e.g.
+   * when the file is deleted. Meta from the other files is kept.
+   */
+  removeDefinePageMeta(filePath: string) {
+    if (this._overrides.delete(DEFINE_PAGE_META_OVERRIDE_NAME + filePath)) {
+      this._resetOverrides()
+    }
   }
 
   /**
@@ -385,7 +523,8 @@ class _TreeNodeValueBase {
     const existing = this._overrides.get(filePath) || {}
     this._overrides.set(
       filePath,
-      mergeRouteRecordOverride(existing, routeBlock)
+      // edits, e.g. `addToMeta()`, deeply merge with the existing values
+      mergeRouteRecordOverride(existing, routeBlock, true)
     )
     this._resetOverrides()
   }
@@ -439,9 +578,10 @@ export class TreeNodeValueStatic extends _TreeNodeValueBase {
   constructor(
     rawSegment: string,
     parent: TreeNodeValue | undefined,
-    pathSegment = rawSegment
+    pathSegment = rawSegment,
+    subSegments?: PathSubSegment[]
   ) {
-    super(rawSegment, parent, pathSegment)
+    super(rawSegment, parent, pathSegment, subSegments)
   }
 }
 
@@ -489,6 +629,32 @@ export function isTreeHashParam(
   param: TreeParam | PathSubSegment
 ): param is TreeHashParam {
   return typeof param !== 'string' && param.type === 'hash'
+}
+
+/**
+ * Query parser listed in `params.query.$parsers`. It reads the whole query and
+ * adds several params.
+ */
+export interface TreeQueryParser {
+  type: 'query-parser'
+  parser: string
+}
+
+/**
+ * Entry of the `query` matchers of a node.
+ */
+export type TreeQueryMatcher = TreeQueryParam | TreeQueryParser
+
+export function isTreeQueryParam(
+  matcher: TreeQueryMatcher
+): matcher is TreeQueryParam {
+  return matcher.type === 'query'
+}
+
+export function isTreeQueryParser(
+  matcher: TreeQueryMatcher
+): matcher is TreeQueryParser {
+  return matcher.type === 'query-parser'
 }
 
 export interface TreeQueryParam {
@@ -657,12 +823,12 @@ export function createTreeNodeValue(
   parent?: TreeNodeValue,
   opts: TreeNodeValueOptions = {}
 ): TreeNodeValue {
-  if (!segment || segment === 'index') {
-    return new TreeNodeValueStatic(segment, parent, '')
-  }
-
   // ensure default options
   const options = resolveTreeNodeValueOptions(opts)
+
+  if (!segment || (segment === 'index' && options.format === 'file')) {
+    return new TreeNodeValueStatic(segment, parent, '')
+  }
 
   // extract the group between parentheses
   const openingPar = segment.indexOf('(')
@@ -700,7 +866,7 @@ export function createTreeNodeValue(
     return new TreeNodeValueParam(segment, parent, pathSegment, subSegments)
   }
 
-  return new TreeNodeValueStatic(segment, parent, pathSegment)
+  return new TreeNodeValueStatic(segment, parent, pathSegment, subSegments)
 }
 
 /**
@@ -727,15 +893,14 @@ function splitSubSegments(subSegments: PathSubSegment[]): PathSubSegment[][] {
 export function subSegmentsToScore(subSegments: PathSubSegment[]): number[] {
   return subSegments.map(segment => {
     if (typeof segment === 'string') {
-      // Static subsegment gets highest score
-      return 300
+      return Score.Static
     } else {
-      // Parameter subsegment - calculate malus based on param properties
       const malus = segment.isSplat
-        ? 500
-        : (segment.optional ? 10 : 0) + (segment.repeatable ? 20 : 0)
+        ? Score.Splat
+        : (segment.optional ? Score.Optional : 0) +
+          (segment.repeatable ? Score.Repeatable : 0)
 
-      return 80 - malus
+      return Score.Param + (segment.re ? Score.CustomRegExp : 0) - malus
     }
   })
 }
@@ -798,6 +963,7 @@ export interface ParseSegmentOptions {
 }
 
 const IS_VARIABLE_CHAR_RE = /[0-9a-zA-Z_]/
+const COLON_RE = /:/g
 // same rule as the core path tokenizer
 const INVALID_PARAM_NAME_CHARS_RE = /[^0-9a-zA-Z_]/g
 
@@ -831,7 +997,8 @@ function parseFileSegment(
         .split('/')
         .map(part => encodePath(part))
         .join('/')
-      pathSegment += encodedBuffer
+      // a `:` would start a param in the path string
+      pathSegment += encodedBuffer.replace(COLON_RE, '\\:')
       subSegments.push(encodedBuffer)
     } else if (state === ParseFileSegmentState.modifier) {
       currentTreeRouteParam.paramName = buffer
@@ -916,7 +1083,8 @@ function parseFileSegment(
           pos++
         }
         state = ParseFileSegmentState.modifier
-      } else if (c === '.') {
+      } else if (c === '.' && !buffer && segment.startsWith('..', pos + 1)) {
+        // `[[...path]]`, a dot inside the name is not a splat
         currentTreeRouteParam.isSplat = true
         pos += 2 // skip the other 2 dots
       } else if (c === '=') {
@@ -993,6 +1161,8 @@ const enum ParseRawPathSegmentState {
 }
 
 const IS_MODIFIER_RE = /[+*?]/
+// `%` encoded by `encodePath()` in front of a valid escape, e.g. `%25C3`
+const ENC_PERCENT_SEQUENCE_RE = /%25([0-9A-Fa-f]{2})/g
 
 /**
  * Parses a raw path segment like the `:id` in a route `/users/:id`.
@@ -1017,8 +1187,13 @@ function parseRawPathSegment(
 
   function consumeBuffer() {
     if (state === ParseRawPathSegmentState.static) {
-      // skip empty parts around params, like the file parser
-      if (buffer) subSegments.push(buffer)
+      // skip empty parts around params, like the file parser. Matchers compare
+      // encoded urls, the path keeps the characters as written. Existing
+      // percent encoded sequences are kept, like `new URL()` does
+      if (buffer)
+        subSegments.push(
+          encodePath(buffer).replace(ENC_PERCENT_SEQUENCE_RE, '%$1')
+        )
     } else if (
       state === ParseRawPathSegmentState.param ||
       state === ParseRawPathSegmentState.regexp ||

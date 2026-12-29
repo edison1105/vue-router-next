@@ -12,6 +12,8 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Diagnostic } from 'nostics'
 import { createMemoryHistory } from '../history/memory'
+import { createWebHistory } from '../history/html5'
+import type { RouterHistory } from '../history/common'
 import { RouterView } from '../RouterView'
 import { createRouter } from '../router'
 import type { RouteRecordRaw } from '../types'
@@ -58,6 +60,12 @@ function mockWindowScroll() {
 
   vi.spyOn(window, 'scrollX', 'get').mockImplementation(() => left)
   vi.spyOn(window, 'scrollY', 'get').mockImplementation(() => top)
+  // happy-dom does not scroll
+  vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (
+    this: Element
+  ) {
+    ;({ left, top } = this.getBoundingClientRect())
+  })
 
   return (newLeft: number, newTop: number) => {
     left = newLeft
@@ -70,6 +78,9 @@ interface MountRouterOptions extends Partial<ScrollRestorationPluginOptions> {
   attachTo?: Element
   // mount the app after this initial navigation
   initialPath?: string
+  // navigations after the initial one, before mount
+  beforeMount?: (router: ReturnType<typeof createRouter>) => Promise<unknown>
+  history?: RouterHistory
 }
 
 async function mountRouter(
@@ -79,6 +90,8 @@ async function mountRouter(
     attachTo,
     storageKeyPrefix,
     initialPath,
+    beforeMount,
+    history = createMemoryHistory(),
     setupListeners,
     capture = SCROLL_RESTORATION_CAPTURE_DEFAULT,
     restore = SCROLL_RESTORATION_RESTORE_DEFAULT,
@@ -86,7 +99,7 @@ async function mountRouter(
 ) {
   const setScroll = mockWindowScroll()
   const router = createRouter({
-    history: createMemoryHistory(),
+    history,
     routes: [
       { path: '/', component: EmptyPage },
       { path: '/neutral', component: NeutralPage },
@@ -98,6 +111,7 @@ async function mountRouter(
     await router.push(initialPath)
     await router.isReady()
   }
+  await beforeMount?.(router)
 
   const wrapper = mount(root, {
     attachTo,
@@ -334,6 +348,31 @@ describe('useScrollRestoration', () => {
     expect(window.scrollY).toBe(135)
   })
 
+  it('lets restore ignore the saved position on a push', async () => {
+    const { navigate, router, setScroll } = await mountRouter(
+      [{ path: '/page', component: ScrollPage }],
+      {
+        restore: (saved, context) =>
+          SCROLL_RESTORATION_RESTORE_DEFAULT(
+            context.navigationType === 'push' ? null : saved,
+            context
+          ),
+      }
+    )
+
+    await navigate('/page')
+    setScroll(0, 100)
+    await navigate('/neutral')
+    await navigate('/page')
+    expect(window.scrollY).toBe(0)
+
+    setScroll(0, 200)
+    await navigate('/neutral')
+    router.back()
+    await flushPromises()
+    expect(window.scrollY).toBe(200)
+  })
+
   it('scrolls to the top on a new page without a saved entry', async () => {
     const NewPage = defineComponent({
       setup() {
@@ -408,6 +447,100 @@ describe('useScrollRestoration', () => {
       left: 0,
       top: 0,
     })
+  })
+
+  it.each([
+    { description: 'with no saved position', savedPosition: undefined },
+    { description: 'with a saved position', savedPosition: 240 },
+  ])(
+    'scrolls to the hash target again on a push $description',
+    async ({ savedPosition }) => {
+      const Page = defineComponent({
+        setup() {
+          useScrollRestoration()
+        },
+        template: '<main><div id="details">Details</div></main>',
+      })
+      const { navigate, setScroll, wrapper } = await mountRouter(
+        [{ path: '/page', component: Page }],
+        { attachTo: document.body }
+      )
+
+      await navigate('/page#details')
+      vi.spyOn(
+        wrapper.get('#details').element,
+        'getBoundingClientRect'
+      ).mockReturnValue(new DOMRect(0, 180))
+      if (savedPosition != null) {
+        setScroll(0, savedPosition)
+        // Save this position before moving the viewport again.
+        window.dispatchEvent(new Event('pagehide'))
+      }
+      setScroll(0, 300)
+
+      await navigate('/page#details')
+
+      expect(window.scrollY).toBe(180)
+    }
+  )
+
+  it('resolves owners with the current history entry on a duplicate hash push', async () => {
+    const restored: string[] = []
+    const Layout = defineComponent({
+      components: { RouterView },
+      setup() {
+        useScrollRestoration({
+          key: to => to.path + to.hash,
+          restore: () => restored.push('layout'),
+        })
+      },
+      template: '<main><RouterView /></main>',
+    })
+    const Page = defineComponent({
+      setup() {
+        useScrollRestoration({ restore: () => restored.push('page') })
+      },
+      template: '<section>Page</section>',
+    })
+    const history = createWebHistory()
+    const { navigate } = await mountRouter(
+      [
+        {
+          path: '/layout',
+          component: Layout,
+          children: [{ path: '', component: Page }],
+        },
+      ],
+      { history }
+    )
+
+    await navigate('/layout#details')
+    restored.length = 0
+    await navigate('/layout#details')
+
+    // the keys differ, so both calls restore
+    expect(restored.sort()).toEqual(['layout', 'page'])
+    history.destroy()
+  })
+
+  it('gives a push context to a duplicate hash push after a traverse', async () => {
+    const contexts: string[] = []
+    const { navigate, router } = await mountRouter(
+      [{ path: '/page', component: ScrollPage }],
+      {
+        restore: (_saved, { from, navigationType }) =>
+          contexts.push(`${navigationType} ${from.fullPath}`),
+      }
+    )
+
+    await navigate('/page#details')
+    await navigate('/neutral')
+    router.back()
+    await flushPromises()
+    contexts.length = 0
+    await navigate('/page#details')
+
+    expect(contexts).toEqual(['push /page#details'])
   })
 
   it('shares a scroll position between pages with the same key', async () => {
@@ -490,6 +623,35 @@ describe('useScrollRestoration', () => {
       left: 30,
       top: 90,
     })
+  })
+
+  it('does not restore a manual parent call when a nested call owns the key', async () => {
+    const Parent = defineComponent({
+      components: { RouterView },
+      setup() {
+        return useScrollRestoration({ key: 'owned', manual: true })
+      },
+      template: '<main>Parent<RouterView /></main>',
+    })
+    const Child = defineComponent({
+      setup() {
+        // the page keeps the current position
+        useScrollRestoration({ key: 'owned', restore: () => {} })
+      },
+      template: '<section>Child</section>',
+    })
+    const { navigate, setScroll, wrapper } = await mountRouter([
+      {
+        path: '/parent',
+        component: Parent,
+        children: [{ path: 'a', component: Child }],
+      },
+    ])
+
+    await navigate('/parent/a')
+    setScroll(0, 50)
+    wrapper.findComponent(Parent).vm.scroll()
+    expect(window.scrollY).toBe(50)
   })
 
   it('lets a pending async page own the key of its parent before capturing', async () => {
@@ -611,6 +773,8 @@ describe('useScrollRestoration', () => {
           capture: () => ({ default: { left: 0, top: 10 } }),
           restore: () => window.scrollTo({ left: 0, top: 500 }),
         })
+        // not the last call of the component
+        useScrollRestoration({ key: 'other-key', manual: true })
       },
       template: '<main>Parent<RouterView /></main>',
     })
@@ -1017,39 +1181,49 @@ describe('useScrollRestoration', () => {
     expect(window.scrollY).toBe(10)
   })
 
-  it.each(['page', 'root'] as const)(
-    'restores the initial navigation with a %s registration',
-    async registration => {
-      const ScrollRoot = defineComponent({
-        components: { RouterView },
-        setup() {
-          useScrollRestoration()
-        },
-        template: '<RouterView />',
-      })
-      const root = registration === 'root' ? ScrollRoot : Root
-      const component = registration === 'page' ? ScrollPage : NeutralPage
-      const routes = [{ path: '/initial', component }]
-      const first = await mountRouter(routes, { root })
-      await first.navigate('/initial')
-      first.setScroll(0, 70)
-      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
-      document.dispatchEvent(new Event('visibilitychange'))
-      first.wrapper.unmount()
-      vi.restoreAllMocks()
+  it('restores the initial navigation', async () => {
+    const routes = [{ path: '/initial', component: ScrollPage }]
+    const first = await mountRouter(routes)
+    await first.navigate('/initial')
+    first.setScroll(0, 70)
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    first.wrapper.unmount()
+    vi.restoreAllMocks()
 
-      const { wrapper } = await mountRouter(routes, {
-        root,
-        initialPath: '/initial',
-      })
-      await flushPromises()
+    const { wrapper } = await mountRouter(routes, { initialPath: '/initial' })
+    await flushPromises()
 
-      expect(wrapper.text()).toBe(
-        registration === 'page' ? 'Page' : 'Neutral page'
-      )
-      expect(window.scrollY).toBe(70)
-    }
-  )
+    expect(wrapper.text()).toBe('Page')
+    expect(window.scrollY).toBe(70)
+  })
+
+  it('keeps the position on the first navigation without a saved entry', async () => {
+    const { setScroll } = await mountRouter(
+      [{ path: '/page', component: ScrollPage }],
+      { initialPath: '/page' }
+    )
+    // e.g. the user scrolled before hydration
+    setScroll(0, 90)
+    await flushPromises()
+
+    expect(window.scrollY).toBe(90)
+  })
+
+  it('keeps the position after a replace before mount', async () => {
+    const { setScroll, wrapper } = await mountRouter(
+      [{ path: '/page', component: ScrollPage }],
+      {
+        initialPath: '/page',
+        beforeMount: router => router.replace('/page?replaced'),
+      }
+    )
+    setScroll(0, 90)
+    await flushPromises()
+
+    expect(wrapper.text()).toBe('Page')
+    expect(window.scrollY).toBe(90)
+  })
 
   it('removes the saved entry when capture returns null', async () => {
     let shouldCapture = true

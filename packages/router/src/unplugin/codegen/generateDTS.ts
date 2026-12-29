@@ -1,4 +1,15 @@
 import { ts, pad } from '../utils'
+import { RouteTree, type TreeNode } from '../core/tree'
+import type { Options } from '../options'
+import { MODULE_ROUTES_PATH } from '../core/moduleConstants'
+import { generateRouteNamedMap } from './generateRouteMap'
+import { generateRouteFileInfoMap } from './generateRouteFileInfoMap'
+import {
+  generateCustomParamParsersList,
+  generateParamParsersTypesDeclarations,
+  generateQueryParsersList,
+  type ParamParserRegistry,
+} from './generateParamParsers'
 
 /**
  * Removes empty lines and indent by two spaces to match the rest of the file.
@@ -21,12 +32,16 @@ export function generateDTS({
   routeFileInfoMap,
   paramsTypesDeclaration,
   customParamsTypeList,
+  queryParsersTypeList = [],
+  dynamicResolver,
 }: {
   routesModule: string
   routeNamedMap: string
   routeFileInfoMap: string
   paramsTypesDeclaration: string
   customParamsTypeList: string[]
+  queryParsersTypeList?: string[]
+  dynamicResolver?: boolean
 }) {
   return ts`
 /* eslint-disable */
@@ -47,6 +62,8 @@ import type {
 } from 'vue-router'
 import type {
   _ExtractParamParserType,
+  _ExtractQueryParserParams,
+  _ExtractQueryParserParamsRaw,
 } from 'vue-router/experimental'
 
 ${
@@ -65,9 +82,21 @@ ${paramsTypesDeclaration}
         : `{
 ${customParamsTypeList.map(entry => ' '.repeat(6) + entry).join('\n')}
     }`
+    }${
+      queryParsersTypeList.length
+        ? `
+    _QueryParsers: {
+${queryParsersTypeList.map(entry => ' '.repeat(6) + entry).join('\n')}
+    }`
+        : ''
     }
     RouteNamedMap: import('${routesModule}').RouteNamedMap
-    _RouteFileInfoMap: import('${routesModule}')._RouteFileInfoMap
+    _RouteFileInfoMap: import('${routesModule}')._RouteFileInfoMap${
+      dynamicResolver
+        ? `
+    _AutoResolver: import('vue-router/experimental').EXPERIMENTAL_ResolverDynamic`
+        : ''
+    }
   }
 }
 
@@ -103,4 +132,71 @@ ${normalizeLines(routeFileInfoMap)}
 
 export {}
 `.trimStart()
+}
+
+/**
+ * Options of {@link generateRouteTypes}.
+ */
+export interface GenerateRouteTypesOptions {
+  /**
+   * Base of the file paths in `_RouteFileInfoMap`, read by the
+   * `sfc-typed-router` Volar plugin. Default: `process.cwd()`.
+   */
+  root?: string
+
+  /**
+   * Folder of the `.d.ts` file, base of the imports of the custom param
+   * parsers. Default: {@link root}.
+   */
+  dtsDir?: string
+
+  /**
+   * Same as the `resolver` option of the plugin. `'dynamic'` adds the
+   * `_AutoResolver` augmentation.
+   */
+  resolver?: Options['resolver']
+
+  /**
+   * Enables the types of param parsers, query params, and hash params, like
+   * `experimental.paramParsers` in the plugin. Pass an empty `Map` to only
+   * type the native parsers. Without it, only path params have types, as
+   * strings.
+   */
+  paramParsers?: ParamParserRegistry
+}
+
+/**
+ * Generates the content of `typed-router.d.ts` from a route tree, e.g. from
+ * `createRouteTree()`. It doesn't write the file.
+ *
+ * @param tree - route tree or its root node
+ * @param options - options of the generated types
+ */
+export function generateRouteTypes(
+  tree: RouteTree | TreeNode,
+  {
+    root = process.cwd(),
+    dtsDir = root,
+    resolver,
+    paramParsers,
+  }: GenerateRouteTypesOptions = {}
+): string {
+  const rootNode = tree instanceof RouteTree ? tree.root : tree
+
+  return generateDTS({
+    routesModule: MODULE_ROUTES_PATH,
+    routeNamedMap: generateRouteNamedMap(rootNode, paramParsers),
+    // throws if the node is not the root
+    routeFileInfoMap: generateRouteFileInfoMap(rootNode, { root }),
+    paramsTypesDeclaration: paramParsers
+      ? generateParamParsersTypesDeclarations(paramParsers, dtsDir)
+      : '',
+    customParamsTypeList: paramParsers
+      ? generateCustomParamParsersList(paramParsers)
+      : [],
+    queryParsersTypeList: paramParsers
+      ? generateQueryParsersList(paramParsers)
+      : [],
+    dynamicResolver: resolver === 'dynamic',
+  })
 }

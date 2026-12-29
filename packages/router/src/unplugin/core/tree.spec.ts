@@ -2,22 +2,32 @@ import { describe, expect, it } from 'vitest'
 import type { Options } from '../options'
 import { DEFAULT_OPTIONS, resolveOptions } from '../options'
 import type { TreeNodeValueMatcherPart } from './tree'
-import { collectDuplicatedRouteNodes, PrefixTree } from './tree'
+import {
+  collectReplacedFiles,
+  createRootTreeNode,
+  createRouteTree,
+  RouteTree,
+} from './tree'
 import { TreeNodeType, type TreePathParam } from './treeNodeValue'
 import { resolve } from 'pathe'
 import { mockWarn } from '../../tests/vitest-mock-warn'
+import { getPascalCaseRouteName } from './utils'
+import { EditableTreeNode } from './extendRoutes'
 
 describe('Tree', () => {
-  const RESOLVED_OPTIONS = resolveOptions(DEFAULT_OPTIONS)
+  const RESOLVED_OPTIONS = resolveOptions({
+    ...DEFAULT_OPTIONS,
+    caseSensitive: true,
+  })
   mockWarn()
 
   it('creates an empty tree', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     expect(tree.children.size).toBe(0)
   })
 
   it('creates a tree with a single static path', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('foo', 'foo.vue')
     expect(tree.children.size).toBe(1)
     const child = tree.children.get('foo')!
@@ -31,7 +41,7 @@ describe('Tree', () => {
   })
 
   it('creates a tree with a single param', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('[id]', '[id].vue')
     expect(tree.children.size).toBe(1)
     const child = tree.children.get('[id]')!
@@ -45,8 +55,24 @@ describe('Tree', () => {
     expect(child.children.size).toBe(0)
   })
 
+  it('does not make a splat from a dot inside a param name', () => {
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
+    const node = tree.insert('[a.b]', '[a.b].vue')
+    expect(node.fullPath).toBe('/:ab')
+    expect(node.pathParams).toMatchObject([{ paramName: 'ab', isSplat: false }])
+    expect('VUE_ROUTER_B0027').toHaveBeenWarned()
+  })
+
+  it('escapes a colon of a static file segment in the path', () => {
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
+    const node = tree.insert('a:b', 'a:b.vue')
+    expect(node.fullPath).toBe('/a\\:b')
+    expect(node.pathParams).toEqual([])
+    expect(node.regexp).toBe('/^\\/a:b$/')
+  })
+
   it('parses a custom param type', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('[id=int]', '[id=int].vue')
     const child = tree.children.get('[id=int]')!
     expect(child).toBeDefined()
@@ -65,7 +91,7 @@ describe('Tree', () => {
   })
 
   it('parses a repeatable custom param type', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('[id=int]+', '[id=int]+.vue')
     const child = tree.children.get('[id=int]+')!
     expect(child).toBeDefined()
@@ -86,7 +112,7 @@ describe('Tree', () => {
   })
 
   it('parses an optional custom param type', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('[[id=int]]', '[[id=int]].vue')
     const child = tree.children.get('[[id=int]]')!
     expect(child).toBeDefined()
@@ -107,7 +133,7 @@ describe('Tree', () => {
   })
 
   it('parses a repeatable optional custom param type', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('[[id=int]]+', '[[id=int]]+.vue')
     const child = tree.children.get('[[id=int]]+')!
     expect(child).toBeDefined()
@@ -129,7 +155,7 @@ describe('Tree', () => {
   })
 
   it('parses a custom param type with sub segments', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('a-[id=int]-b', 'file.vue')
     const child = tree.children.get('a-[id=int]-b')!
     expect(child).toBeDefined()
@@ -147,9 +173,25 @@ describe('Tree', () => {
     })
   })
 
+  it('copies a node under another parent', () => {
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
+    const node = tree.insert('users/[id=int]', 'users/[id=int].vue')
+    const parent = tree.insert('people', 'people.vue')
+
+    const copy = node.copyUnder(parent)
+
+    expect(copy.fullPath).toBe('/people/:id')
+    expect(copy.pathParams.map(p => [p.paramName, p.parser])).toEqual([
+      ['id', 'int'],
+    ])
+    expect(copy.isMatchable()).toBe(true)
+    expect(parent.children.size).toBe(0)
+    expect(node.fullPath).toBe('/users/:id')
+  })
+
   describe('special character encoding [x+hh]', () => {
     it('parses single hex character code', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const child = tree.insert('[x+2E]well-known', '[x+2E]well-known.vue')
       expect(child).toBeDefined()
 
@@ -163,7 +205,7 @@ describe('Tree', () => {
     })
 
     it('parses multiple hex character codes in separate brackets', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const child = tree.insert('[x+2E][x+2F]test', '[x+2E][x+2F]test.vue')
 
       expect(child.value).toMatchObject({
@@ -175,7 +217,7 @@ describe('Tree', () => {
     })
 
     it('parses hex codes mixed with static prefix', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const child = tree.insert('prefix-[x+2E]-suffix', 'file.vue')
 
       expect(child.value).toMatchObject({
@@ -187,7 +229,7 @@ describe('Tree', () => {
     })
 
     it('creates smiley route path', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const smileyNode = tree.insert(
         'smileys/[x+3A]-[x+29]',
         'smileys/[x+3A]-[x+29].vue'
@@ -201,7 +243,7 @@ describe('Tree', () => {
     })
 
     it('allows lowercase hex codes', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       tree.insert('[x+2e]test', '[x+2e]test.vue')
       const child = tree.children.get('[x+2e]test')!
 
@@ -209,13 +251,13 @@ describe('Tree', () => {
     })
 
     it('allows mixed case hex codes', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const child = tree.insert('[x+2F][x+2e]', 'file.vue')
       expect(child.value.pathSegment).toBe('/.')
     })
 
     it('throws on invalid hex code (non-hex characters)', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
 
       expect(() => tree.insert('[x+ZZ]', '[x+ZZ].vue')).toThrow(
         /Invalid hex code "ZZ"/
@@ -223,7 +265,7 @@ describe('Tree', () => {
     })
 
     it('throws on incomplete hex code (single digit)', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
 
       expect(() => tree.insert('[x+2]', '[x+2].vue')).toThrow(
         /must be exactly 2 digits/
@@ -231,7 +273,7 @@ describe('Tree', () => {
     })
 
     it('throws when only the second digit is not hex', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
 
       expect(() => tree.insert('[x+1g]', '[x+1g].vue')).toThrow(
         /Invalid hex code "1g"/
@@ -239,7 +281,7 @@ describe('Tree', () => {
     })
 
     it('throws on too many digits in hex code', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
 
       expect(() => tree.insert('[x+2EE]', '[x+2EE].vue')).toThrow(
         /code must be exactly 2 digits/
@@ -247,7 +289,7 @@ describe('Tree', () => {
     })
 
     it('throws on empty hex code', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
 
       expect(() => tree.insert('[x+]', '[x+].vue')).toThrow(
         /must be exactly 2 digits/
@@ -255,13 +297,13 @@ describe('Tree', () => {
     })
 
     it('throws on unclosed hex code bracket', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
 
       expect(() => tree.insert('[x+2E', '[x+2E.vue')).toThrow(/Invalid segment/)
     })
 
     it('does not interfere with regular params', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       tree.insert('[id]-[x+2E]-[name]', '[id]-[x+2E]-[name].vue')
       const child = tree.children.get('[id]-[x+2E]-[name]')!
 
@@ -275,7 +317,7 @@ describe('Tree', () => {
     })
 
     it('does not treat param starting with x as hex code', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       tree.insert('[xid]', '[xid].vue')
       const child = tree.children.get('[xid]')!
 
@@ -285,7 +327,7 @@ describe('Tree', () => {
     })
 
     it('treats param named exactly x as normal param', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       tree.insert('[x]', '[x].vue')
       const child = tree.children.get('[x]')!
 
@@ -296,7 +338,7 @@ describe('Tree', () => {
   })
 
   it('separate param names from static segments', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('[id]_a', '[id]_a.vue')
     tree.insert('[a]e[b]f', '[a]e[b]f.vue')
     expect(tree.children.get('[id]_a')!.value).toMatchObject({
@@ -315,7 +357,7 @@ describe('Tree', () => {
   })
 
   it('creates params in nested files', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     const nestedId = tree.insert('nested/[id]', 'nested/[id].vue')
 
     expect(nestedId.value.isParam()).toBe(true)
@@ -345,7 +387,7 @@ describe('Tree', () => {
   })
 
   it('creates params in nested folders', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
 
     let node = tree.insert('nested/[id]/index', 'nested/[id]/index.vue')
     const id = tree.children.get('nested')!.children.get('[id]')!
@@ -401,7 +443,7 @@ describe('Tree', () => {
   })
 
   it('handles repeatable params one or more', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('[id]+', '[id]+.vue')
     expect(tree.children.get('[id]+')!.value).toMatchObject({
       rawSegment: '[id]+',
@@ -420,7 +462,7 @@ describe('Tree', () => {
   })
 
   it('handles repeatable params zero or more', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('[[id]]+', '[[id]]+.vue')
     expect(tree.children.get('[[id]]+')!.value).toMatchObject({
       rawSegment: '[[id]]+',
@@ -439,7 +481,7 @@ describe('Tree', () => {
   })
 
   it('handles optional params', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('[[id]]', '[[id]].vue')
     expect(tree.children.get('[[id]]')!.value).toMatchObject({
       rawSegment: '[[id]]',
@@ -458,7 +500,7 @@ describe('Tree', () => {
   })
 
   it('handles named views', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('index', 'index.vue')
     tree.insert('index@a', 'index@a.vue')
     tree.insert('index@b', 'index@b.vue')
@@ -499,7 +541,7 @@ describe('Tree', () => {
   })
 
   it('handles single named views that are not default', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('index@a', 'index@a.vue')
     expect([...tree.children.get('index')!.value.components.keys()]).toEqual([
       'a',
@@ -507,7 +549,7 @@ describe('Tree', () => {
   })
 
   it('removes the node after all named views', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('index', 'index.vue')
     tree.insert('index@a', 'index@a.vue')
     expect(tree.children.get('index')).toBeDefined()
@@ -518,7 +560,7 @@ describe('Tree', () => {
   })
 
   it('can remove itself from the tree', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree
       .insert('index', 'index.vue')
       .insert('nested', resolve('index/nested.vue'))
@@ -532,7 +574,7 @@ describe('Tree', () => {
   })
 
   it('removes parent when deleting last child of a non-matchable node', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     const abc = tree.insert('a/b/c', 'a/b/c.vue')
     expect(tree.children.has('a')).toBe(true)
     abc.delete()
@@ -540,7 +582,7 @@ describe('Tree', () => {
   })
 
   it('handles multiple params', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('[a]-[b]', '[a]-[b].vue')
     tree.insert('o[a]-[b]c', 'o[a]-[b]c.vue')
     tree.insert('o[a][b]c', 'o[a][b]c.vue')
@@ -552,7 +594,7 @@ describe('Tree', () => {
   })
 
   it('creates a tree of nested routes', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('index', 'index.vue')
     tree.insert('a/index', 'a/index.vue')
     tree.insert('a/b/index', 'a/b/index.vue')
@@ -589,7 +631,7 @@ describe('Tree', () => {
   })
 
   it('handles a modifier for single params', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('[id]+', '[id]+.vue')
     expect(tree.children.size).toBe(1)
     const child = tree.children.get('[id]+')!
@@ -605,7 +647,7 @@ describe('Tree', () => {
   })
 
   it('removes nodes', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('foo', 'foo.vue')
     tree.insert('[id]', '[id].vue')
     tree.remove('foo')
@@ -622,7 +664,7 @@ describe('Tree', () => {
   })
 
   it('removes empty folders', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('a/b/c/d', 'a/b/c/d.vue')
     expect(tree.children.size).toBe(1)
     tree.remove('a/b/c/d')
@@ -630,7 +672,7 @@ describe('Tree', () => {
   })
 
   it('insert returns the node', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     const a = tree.insert('a', 'a.vue')
     expect(tree.children.get('a')).toBe(a)
     const bC = tree.insert('b/c', 'b/c.vue')
@@ -642,7 +684,7 @@ describe('Tree', () => {
   })
 
   it('keeps parent with file but no children', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('a/b/c/d', 'a/b/c/d.vue')
     tree.insert('a/b', 'a/b.vue')
     expect(tree.children.size).toBe(1)
@@ -657,7 +699,7 @@ describe('Tree', () => {
   })
 
   it('allows a custom name', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     let node = tree.insert('[a]-[b]', '[a]-[b].vue')
     node.value.setOverride('', {
       name: 'custom',
@@ -674,7 +716,7 @@ describe('Tree', () => {
   })
 
   it('allows empty name to remove route from route map', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     let node = tree.insert('some-route', 'some-route.vue')
 
     // Before setting empty name, it should use the default name
@@ -714,7 +756,7 @@ describe('Tree', () => {
   })
 
   it('allows a custom path', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     let node = tree.insert('[a]-[b]', '[a]-[b].vue')
     node.value.setOverride('', {
       path: '/custom',
@@ -733,7 +775,7 @@ describe('Tree', () => {
   // https://github.com/posva/unplugin-vue-router/pull/597
   // added because in Nuxt the result was different
   it('does not contain duplicated params when a child route overrides the path', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('[a]', '[a].vue')
     const node = tree.insert('[a]/b', '[a]/b.vue')
     node.value.setOverride('', {
@@ -752,7 +794,7 @@ describe('Tree', () => {
 
   describe('path override and params extraction', () => {
     it('does not add parent params to the cached params of a node', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const parent = tree.insert('[a]', '[a].vue')
       parent.setCustomRouteBlock('[a].vue', { params: { path: { a: 'int' } } })
       const child = tree.insert('[a]/[b]', '[a]/[b].vue')
@@ -765,7 +807,7 @@ describe('Tree', () => {
     })
 
     it('extracts params from a custom path override', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('users/profile', 'users/profile.vue')
 
       node.setCustomRouteBlock('users/profile.vue', {
@@ -777,7 +819,7 @@ describe('Tree', () => {
     })
 
     it('extracts multiple params from a single override segment', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('users/profile', 'users/profile.vue')
 
       node.setCustomRouteBlock('users/profile.vue', {
@@ -791,7 +833,7 @@ describe('Tree', () => {
     })
 
     it('has no params when the override path removes them', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('[id]', '[id].vue')
 
       node.setCustomRouteBlock('[id].vue', {
@@ -806,7 +848,7 @@ describe('Tree', () => {
     // types) instead of warning and keeping one. Might not be worth
     // implementing, the case is unlikely to happen
     it.todo('warns and keeps one param when a relative override redeclares a parent param', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       tree.insert('[a]', '[a].vue')
       const node = tree.insert('[a]/b', '[a]/b.vue')
       node.setCustomRouteBlock('[a]/b.vue', { path: ':a' })
@@ -816,7 +858,7 @@ describe('Tree', () => {
     })
 
     it('keeps parent params on a static relative override', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       tree.insert('org/[orgId]', 'org/[orgId].vue')
       const node = tree.insert('org/[orgId]/dashboard', 'dashboard.vue')
       node.setCustomRouteBlock('dashboard.vue', { path: 'overview' })
@@ -826,7 +868,7 @@ describe('Tree', () => {
     })
 
     it('adds the params of a relative override to the parent ones', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       tree.insert('org/[orgId]', 'org/[orgId].vue')
       const node = tree.insert('org/[orgId]/reports', 'reports.vue')
       node.setCustomRouteBlock('reports.vue', { path: ':year/:month' })
@@ -840,7 +882,7 @@ describe('Tree', () => {
     })
 
     it('replaces its own param with the one of a relative override', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       tree.insert('org/[orgId]', 'org/[orgId].vue')
       const node = tree.insert('org/[orgId]/[id]', '[id].vue')
       node.setCustomRouteBlock('[id].vue', { path: ':slug' })
@@ -852,7 +894,7 @@ describe('Tree', () => {
     })
 
     it('drops its own param when a relative override is static', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       tree.insert('org/[orgId]', 'org/[orgId].vue')
       const node = tree.insert('org/[orgId]/[id]', '[id].vue')
       node.setCustomRouteBlock('[id].vue', { path: 'latest' })
@@ -861,7 +903,7 @@ describe('Tree', () => {
     })
 
     it('keeps params of all ancestors on a relative override', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       tree.insert('org/[orgId]', 'org/[orgId].vue')
       tree.insert('org/[orgId]/projects/[projectId]', '[projectId].vue')
       const node = tree.insert(
@@ -878,7 +920,7 @@ describe('Tree', () => {
     })
 
     it('keeps parent params when a relative override adds a parser', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       tree.insert('org/[orgId]', 'org/[orgId].vue')
       const node = tree.insert('org/[orgId]/posts', 'posts.vue')
       node.setCustomRouteBlock('posts.vue', {
@@ -893,7 +935,7 @@ describe('Tree', () => {
     })
 
     it('preserves parser, optional, repeatable, and splat metadata from custom path override', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('x/y', 'x/y.vue')
       node.setCustomRouteBlock('x/y.vue', {
         path: '/docs/:chapters+/:tags*/:path(.*)',
@@ -934,7 +976,7 @@ describe('Tree', () => {
     })
 
     it('stops inheriting parent path params on an absolute path override', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
 
       tree.insert('org/[orgId]', 'org/[orgId].vue')
 
@@ -952,7 +994,7 @@ describe('Tree', () => {
     })
 
     it('inherits parent query params', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
 
       const parent = tree.insert('org/[orgId]', 'org/[orgId].vue')
       parent.setCustomRouteBlock('org/[orgId].vue', {
@@ -985,7 +1027,7 @@ describe('Tree', () => {
     // query params are matched for the whole chain of records, so `q` survives
     // an absolute override: only path param inheritance stops at the boundary
     it('inherits parent query params across an absolute path override', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
 
       const parent = tree.insert('org/[orgId]', 'org/[orgId].vue')
       parent.setCustomRouteBlock('org/[orgId].vue', {
@@ -1023,7 +1065,7 @@ describe('Tree', () => {
     })
 
     it('keeps inheriting parent params on a relative path override', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
 
       const parent = tree.insert('org/[orgId]', 'org/[orgId].vue')
       parent.setCustomRouteBlock('org/[orgId].vue', {
@@ -1061,7 +1103,7 @@ describe('Tree', () => {
     })
 
     it('stops at the closest ancestor with an absolute path override', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
 
       tree.insert('org/[orgId]', 'org/[orgId].vue')
 
@@ -1087,7 +1129,7 @@ describe('Tree', () => {
   })
 
   it('removes trailing slash from path but not from name', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('a/index', 'a/index.vue')
     tree.insert('a/a', 'a/a.vue')
     let child = tree.children.get('a')!
@@ -1108,7 +1150,7 @@ describe('Tree', () => {
   })
 
   it('strips groups from file paths', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('(home)', '(home).vue')
     let child = tree.children.get('(home)')!
     expect(child).toBeDefined()
@@ -1117,7 +1159,7 @@ describe('Tree', () => {
   })
 
   it('strips groups from nested file paths', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('nested/(home)', 'nested/(home).vue')
     let child = tree.children.get('nested')!
     expect(child).toBeDefined()
@@ -1129,7 +1171,7 @@ describe('Tree', () => {
   })
 
   it('strips groups in folders', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('(group)/a', '(group)/a.vue')
     tree.insert('(group)/index', '(group)/index.vue')
 
@@ -1147,7 +1189,7 @@ describe('Tree', () => {
   })
 
   it('strips groups in nested folders', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('nested/(nested-group)/a', 'nested/(nested-group)/a.vue')
     tree.insert(
       'nested/(nested-group)/index',
@@ -1174,13 +1216,13 @@ describe('Tree', () => {
   })
 
   it('warns if the closing group is missing', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     tree.insert('(home', '(home).vue')
     expect(`"(home" is missing the closing ")"`).toHaveBeenWarned()
   })
 
   it('overrides existing properties with setCustomRouteBlock', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     const page = tree.insert('page', 'page.vue')
     page.setCustomRouteBlock('page.vue', {
       alias: ['/home'],
@@ -1207,8 +1249,10 @@ describe('Tree', () => {
         matcherParts?: TreeNodeValueMatcherPart
       }
     ) {
-      const node = new PrefixTree(
-        options ? resolveOptions(options) : RESOLVED_OPTIONS
+      const node = createRootTreeNode(
+        options
+          ? resolveOptions({ caseSensitive: true, ...options })
+          : RESOLVED_OPTIONS
       ).insert(path, path + '.vue')
       expect(node.regexp).toBe(String(expectedRe))
       if (matcherParts) {
@@ -1217,52 +1261,52 @@ describe('Tree', () => {
     }
 
     it('generates static paths', () => {
-      checkRegexp('abc', '/^\\/abc$/i', {})
+      checkRegexp('abc', '/^\\/abc$/', {})
     })
 
     it('works with multiple segments', () => {
-      checkRegexp('a/b/c', '/^\\/a\\/b\\/c$/i', {})
+      checkRegexp('a/b/c', '/^\\/a\\/b\\/c$/', {})
     })
 
     describe('basic params [id] in all positions', () => {
       it('only segment', () => {
-        checkRegexp('[id]', '/^\\/([^/]+?)$/i', {
+        checkRegexp('[id]', '/^\\/([^/]+?)$/', {
           matcherParts: [1],
         })
       })
 
       it('first position', () => {
-        checkRegexp('[id]/static', '/^\\/([^/]+?)\\/static$/i', {
+        checkRegexp('[id]/static', '/^\\/([^/]+?)\\/static$/', {
           matcherParts: [1, 'static'],
         })
       })
 
       it('sub segment first position', () => {
-        checkRegexp('[id].static', '/^\\/([^/]+?)\\/static$/i', {
+        checkRegexp('[id].static', '/^\\/([^/]+?)\\/static$/', {
           matcherParts: [1, 'static'],
         })
       })
 
       it('middle position', () => {
-        checkRegexp('static/[id]/more', '/^\\/static\\/([^/]+?)\\/more$/i', {
+        checkRegexp('static/[id]/more', '/^\\/static\\/([^/]+?)\\/more$/', {
           matcherParts: ['static', 1, 'more'],
         })
       })
 
       it('sub segment middle position', () => {
-        checkRegexp('static.[id].more', '/^\\/static\\/([^/]+?)\\/more$/i', {
+        checkRegexp('static.[id].more', '/^\\/static\\/([^/]+?)\\/more$/', {
           matcherParts: ['static', 1, 'more'],
         })
       })
 
       it('last position', () => {
-        checkRegexp('static/[id]', '/^\\/static\\/([^/]+?)$/i', {
+        checkRegexp('static/[id]', '/^\\/static\\/([^/]+?)$/', {
           matcherParts: ['static', 1],
         })
       })
 
       it('sub segment last position', () => {
-        checkRegexp('static.[id]', '/^\\/static\\/([^/]+?)$/i', {
+        checkRegexp('static.[id]', '/^\\/static\\/([^/]+?)$/', {
           matcherParts: ['static', 1],
         })
       })
@@ -1270,19 +1314,19 @@ describe('Tree', () => {
 
     describe('optional params [[id]] in all positions', () => {
       it('only segment', () => {
-        checkRegexp('[[id]]', '/^\\/([^/]+?)?$/i', {
+        checkRegexp('[[id]]', '/^\\/([^/]+?)?$/', {
           matcherParts: [1],
         })
       })
 
       it('first position', () => {
-        checkRegexp('[[id]]/static', '/^(?:\\/([^/]+?))?\\/static$/i', {
+        checkRegexp('[[id]]/static', '/^(?:\\/([^/]+?))?\\/static$/', {
           matcherParts: [1, 'static'],
         })
       })
 
       it('sub segment first position', () => {
-        checkRegexp('[[id]].static', '/^(?:\\/([^/]+?))?\\/static$/i', {
+        checkRegexp('[[id]].static', '/^(?:\\/([^/]+?))?\\/static$/', {
           matcherParts: [1, 'static'],
         })
       })
@@ -1290,7 +1334,7 @@ describe('Tree', () => {
       it('middle position', () => {
         checkRegexp(
           'static/[[id]]/more',
-          '/^\\/static(?:\\/([^/]+?))?\\/more$/i',
+          '/^\\/static(?:\\/([^/]+?))?\\/more$/',
           {
             matcherParts: ['static', 1, 'more'],
           }
@@ -1300,19 +1344,19 @@ describe('Tree', () => {
       it('sub segment middle position', () => {
         checkRegexp(
           'static.[[id]].more',
-          '/^\\/static(?:\\/([^/]+?))?\\/more$/i',
+          '/^\\/static(?:\\/([^/]+?))?\\/more$/',
           { matcherParts: ['static', 1, 'more'] }
         )
       })
 
       it('last position', () => {
-        checkRegexp('static/[[id]]', '/^\\/static(?:\\/([^/]+?))?$/i', {
+        checkRegexp('static/[[id]]', '/^\\/static(?:\\/([^/]+?))?$/', {
           matcherParts: ['static', 1],
         })
       })
 
       it('sub segment last position', () => {
-        checkRegexp('static.[[id]]', '/^\\/static(?:\\/([^/]+?))?$/i', {
+        checkRegexp('static.[[id]]', '/^\\/static(?:\\/([^/]+?))?$/', {
           matcherParts: ['static', 1],
         })
       })
@@ -1320,25 +1364,25 @@ describe('Tree', () => {
 
     describe('repeatable params [id]+ in all positions', () => {
       it('only segment', () => {
-        checkRegexp('[id]+', '/^\\/(.+?)$/i', {
+        checkRegexp('[id]+', '/^\\/(.+?)$/', {
           matcherParts: [1],
         })
       })
 
       it('first position', () => {
-        checkRegexp('[id]+/static', '/^\\/(.+?)\\/static$/i', {
+        checkRegexp('[id]+/static', '/^\\/(.+?)\\/static$/', {
           matcherParts: [1, 'static'],
         })
       })
 
       it('middle position', () => {
-        checkRegexp('static/[id]+/more', '/^\\/static\\/(.+?)\\/more$/i', {
+        checkRegexp('static/[id]+/more', '/^\\/static\\/(.+?)\\/more$/', {
           matcherParts: ['static', 1, 'more'],
         })
       })
 
       it('last position', () => {
-        checkRegexp('static/[id]+', '/^\\/static\\/(.+?)$/i', {
+        checkRegexp('static/[id]+', '/^\\/static\\/(.+?)$/', {
           matcherParts: ['static', 1],
         })
       })
@@ -1346,13 +1390,13 @@ describe('Tree', () => {
 
     describe('optional repeatable params [[id]]+ in all positions', () => {
       it('only segment', () => {
-        checkRegexp('[[id]]+', '/^\\/(.+?)?$/i', {
+        checkRegexp('[[id]]+', '/^\\/(.+?)?$/', {
           matcherParts: [1],
         })
       })
 
       it('first position', () => {
-        checkRegexp('[[id]]+/static', '/^(?:\\/(.+?))?\\/static$/i', {
+        checkRegexp('[[id]]+/static', '/^(?:\\/(.+?))?\\/static$/', {
           matcherParts: [1, 'static'],
         })
       })
@@ -1360,7 +1404,7 @@ describe('Tree', () => {
       it('middle position', () => {
         checkRegexp(
           'static/[[id]]+/more',
-          '/^\\/static(?:\\/(.+?))?\\/more$/i',
+          '/^\\/static(?:\\/(.+?))?\\/more$/',
           {
             matcherParts: ['static', 1, 'more'],
           }
@@ -1368,70 +1412,70 @@ describe('Tree', () => {
       })
 
       it('last position', () => {
-        checkRegexp('static/[[id]]+', '/^\\/static(?:\\/(.+?))?$/i', {
+        checkRegexp('static/[[id]]+', '/^\\/static(?:\\/(.+?))?$/', {
           matcherParts: ['static', 1],
         })
       })
     })
 
     it('works with multiple params', () => {
-      checkRegexp('a/[b]/[c]', '/^\\/a\\/([^/]+?)\\/([^/]+?)$/i', {
+      checkRegexp('a/[b]/[c]', '/^\\/a\\/([^/]+?)\\/([^/]+?)$/', {
         matcherParts: ['a', 1, 1],
       })
     })
 
     it('works with segments', () => {
-      checkRegexp('a/a-[b]-c-[d]', '/^\\/a\\/a-([^/]+?)-c-([^/]+?)$/i', {
+      checkRegexp('a/a-[b]-c-[d]', '/^\\/a\\/a-([^/]+?)-c-([^/]+?)$/', {
         matcherParts: ['a', ['a-', 1, '-c-', 1]],
       })
     })
 
     it('keeps hex character codes in segments with params', () => {
-      checkRegexp('[id][x+2E]json', '/^\\/([^/]+?)\\.json$/i', {
+      checkRegexp('[id][x+2E]json', '/^\\/([^/]+?)\\.json$/', {
         matcherParts: [[1, '.', 'json']],
       })
     })
 
     it('escapes | in static parts', () => {
-      checkRegexp('a|b', '/^\\/a\\|b$/i', {})
-      checkRegexp('[x+7C]admin', '/^\\/\\|admin$/i', {})
-      checkRegexp('[a]-[x+7C][b]', '/^\\/([^/]+?)-\\|([^/]+?)$/i', {
+      checkRegexp('a|b', '/^\\/a\\|b$/', {})
+      checkRegexp('[x+7C]admin', '/^\\/\\|admin$/', {})
+      checkRegexp('[a]-[x+7C][b]', '/^\\/([^/]+?)-\\|([^/]+?)$/', {
         matcherParts: [[1, '-', '|', 1]],
       })
     })
 
     it('works with a catch all route', () => {
-      checkRegexp('[...all]', '/^\\/(.*)$/i', {
+      checkRegexp('[...all]', '/^\\/(.*)$/', {
         matcherParts: [0],
       })
     })
 
     it('works with a splat param with a prefix', () => {
-      checkRegexp('a/some-[id]/[...all]', '/^\\/a\\/some-([^/]+?)\\/(.*)$/i', {
+      checkRegexp('a/some-[id]/[...all]', '/^\\/a\\/some-([^/]+?)\\/(.*)$/', {
         matcherParts: ['a', ['some-', 1], 0],
       })
     })
 
     it('closes the group of an optional splat', () => {
-      checkRegexp('files/[[...path]]', '/^\\/files(?:\\/(.*))?$/i', {
+      checkRegexp('files/[[...path]]', '/^\\/files(?:\\/(.*))?$/', {
         matcherParts: ['files', 0],
       })
     })
 
     it('adds one slash before a leading optional param of a sub segment', () => {
-      checkRegexp('item/[[id]]-edit', '/^\\/item\\/([^/]+?)?-edit$/i', {
+      checkRegexp('item/[[id]]-edit', '/^\\/item\\/([^/]+?)?-edit$/', {
         matcherParts: ['item', [1, '-edit']],
       })
     })
 
     it('keeps the slash in the group of a dot nested optional param', () => {
-      checkRegexp('item/[[id]].foo', '/^\\/item(?:\\/([^/]+?))?\\/foo$/i', {
+      checkRegexp('item/[[id]].foo', '/^\\/item(?:\\/([^/]+?))?\\/foo$/', {
         matcherParts: ['item', 1, 'foo'],
       })
     })
 
     it('matches a dot nested optional param followed by static text like a folder', () => {
-      checkRegexp('a.[[id]]-x.b', String.raw`/^\/a\/([^/]+?)?-x\/b$/i`, {
+      checkRegexp('a.[[id]]-x.b', String.raw`/^\/a\/([^/]+?)?-x\/b$/`, {
         matcherParts: ['a', [1, '-x'], 'b'],
       })
     })
@@ -1439,7 +1483,7 @@ describe('Tree', () => {
     it('splits dot nested static strings with a middle slash', () => {
       checkRegexp(
         'a.b.[[id]].c.d',
-        String.raw`/^\/a\/b(?:\/([^/]+?))?\/c\/d$/i`,
+        String.raw`/^\/a\/b(?:\/([^/]+?))?\/c\/d$/`,
         { matcherParts: ['a', 'b', 1, 'c', 'd'] }
       )
     })
@@ -1447,7 +1491,7 @@ describe('Tree', () => {
     it('splits dot nested static strings around an optional repeatable param', () => {
       checkRegexp(
         'static.[[id]]+.more',
-        String.raw`/^\/static(?:\/(.+?))?\/more$/i`,
+        String.raw`/^\/static(?:\/(.+?))?\/more$/`,
         { matcherParts: ['static', 1, 'more'] }
       )
     })
@@ -1455,87 +1499,136 @@ describe('Tree', () => {
     it('splits dot nested static strings around an optional splat', () => {
       checkRegexp(
         'files.[[...path]].x',
-        String.raw`/^\/files(?:\/(.*))?\/x$/i`,
+        String.raw`/^\/files(?:\/(.*))?\/x$/`,
         { matcherParts: ['files', 0, 'x'] }
       )
     })
 
+    it('unescapes static parts of a parsed path', () => {
+      const node =
+        createRootTreeNode(RESOLVED_OPTIONS).insertParsedPath('foo\\:bar')
+      expect(node.regexp).toBe('/^\\/foo:bar$/')
+      expect(node.matcherPatternPathDynamicParts).toEqual(['foo:bar'])
+      // legacy routes are parsed at runtime
+      expect(node.fullPath).toBe('/foo\\:bar')
+    })
+
+    it('encodes static parts of a parsed path', () => {
+      const node =
+        createRootTreeNode(RESOLVED_OPTIONS).insertParsedPath('café/:id')
+      expect(node.regexp).toBe('/^\\/caf%C3%A9\\/([^/]+?)$/')
+      expect(node.matcherPatternPathDynamicParts).toEqual(['caf%C3%A9', 1])
+    })
+
+    it('keeps encoded sequences in static parts of a parsed path', () => {
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
+      const node = tree.insertParsedPath('caf%C3%A9/:id')
+      expect(node.regexp).toBe('/^\\/caf%C3%A9\\/([^/]+?)$/')
+      expect(node.matcherPatternPathDynamicParts).toEqual(['caf%C3%A9', 1])
+      // a lone `%` is not a valid escape
+      expect(
+        tree.insertParsedPath('100%').matcherPatternPathDynamicParts
+      ).toEqual(['100%25'])
+    })
+
+    it('keeps a literal index in a parsed path', () => {
+      const node =
+        createRootTreeNode(RESOLVED_OPTIONS).insertParsedPath('index')
+      expect(node.fullPath).toBe('/index')
+    })
+
     it('keeps the slash in the group of a leading optional param of a parsed path', () => {
-      const node = new PrefixTree(RESOLVED_OPTIONS).insertParsedPath(':id?/foo')
-      expect(node.regexp).toBe('/^(?:\\/([^/]+?))?\\/foo$/i')
+      const node =
+        createRootTreeNode(RESOLVED_OPTIONS).insertParsedPath(':id?/foo')
+      expect(node.regexp).toBe('/^(?:\\/([^/]+?))?\\/foo$/')
       expect(node.matcherPatternPathDynamicParts).toEqual([1, 'foo'])
+    })
+
+    it('ends with the trailingSlash option', () => {
+      const always = { options: { trailingSlash: 'always' as const } }
+      checkRegexp('[[lang]]', String.raw`/^\/(?:([^/]+?)\/)?$/`, always)
+      checkRegexp(
+        '[[a]]/[[b]]',
+        String.raw`/^(?:\/([^/]+?))?(?:\/([^/]+?))?\/$/`,
+        always
+      )
+      checkRegexp('[[...path]]', String.raw`/^\/(.*)?$/`, always)
+      checkRegexp('[...path]/index', String.raw`/^\/(.*)$/`, always)
+      checkRegexp('a/[[id]]', String.raw`/^\/a(?:\/([^/]+?))?\/?$/`, {
+        options: { trailingSlash: 'ignore' },
+      })
     })
 
     describe('path override', () => {
       it.each<[string, string, string, TreeNodeValueMatcherPart]>([
-        ['[id]', '/foo/:id', String.raw`/^\/foo\/([^/]+?)$/i`, ['foo', 1]],
-        ['[id]', 'foo/:id', String.raw`/^\/foo\/([^/]+?)$/i`, ['foo', 1]],
-        ['[id]', ':id-x', String.raw`/^\/([^/]+?)-x$/i`, [[1, '-x']]],
+        ['[id]', '/foo/:id', String.raw`/^\/foo\/([^/]+?)$/`, ['foo', 1]],
+        ['[id]', 'foo/:id', String.raw`/^\/foo\/([^/]+?)$/`, ['foo', 1]],
+        ['[id]', ':id-x', String.raw`/^\/([^/]+?)-x$/`, [[1, '-x']]],
         [
           'shop/[id]',
           '/shop/:a/:b',
-          String.raw`/^\/shop\/([^/]+?)\/([^/]+?)$/i`,
+          String.raw`/^\/shop\/([^/]+?)\/([^/]+?)$/`,
           ['shop', 1, 1],
         ],
         [
           'about',
           '/about/:section?',
-          String.raw`/^\/about(?:\/([^/]+?))?$/i`,
+          String.raw`/^\/about(?:\/([^/]+?))?$/`,
           ['about', 1],
         ],
         // absolute: drops the parents
         [
           'users/[id]/posts',
           '/posts/:postId',
-          String.raw`/^\/posts\/([^/]+?)$/i`,
+          String.raw`/^\/posts\/([^/]+?)$/`,
           ['posts', 1],
         ],
         // relative: appended to the parents
         [
           'users/[id]/posts',
           'articles/:postId',
-          String.raw`/^\/users\/([^/]+?)\/articles\/([^/]+?)$/i`,
+          String.raw`/^\/users\/([^/]+?)\/articles\/([^/]+?)$/`,
           ['users', 1, 'articles', 1],
         ],
         [
           'files/[id]',
           '/files/:path(.*)*',
-          String.raw`/^\/files(?:\/(.*))?$/i`,
+          String.raw`/^\/files(?:\/(.*))?$/`,
           ['files', 0],
         ],
         [
           'item/[id]',
           '/item/:id?-edit',
-          String.raw`/^\/item\/([^/]+?)?-edit$/i`,
+          String.raw`/^\/item\/([^/]+?)?-edit$/`,
           ['item', [1, '-edit']],
         ],
         // inline regexps
         [
           '[id]',
           '/foo/:id([0-9]+)',
-          String.raw`/^\/foo\/([0-9]+)$/i`,
-          ['foo', 1],
+          String.raw`/^\/foo\/([0-9]+)$/`,
+          ['foo', 2],
         ],
         [
           '[id]',
           String.raw`/foo/:id(\d+)`,
-          String.raw`/^\/foo\/(\d+)$/i`,
-          ['foo', 1],
+          String.raw`/^\/foo\/(\d+)$/`,
+          ['foo', 2],
         ],
         [
           '[id]',
           String.raw`/foo/:id(\d+(?:-\d+\))`,
-          String.raw`/^\/foo\/(\d+(?:-\d+))$/i`,
-          ['foo', 1],
+          String.raw`/^\/foo\/(\d+(?:-\d+))$/`,
+          ['foo', 2],
         ],
         [
           '[id]',
           '/foo/:id([0-9]+)+',
-          String.raw`/^\/foo\/((?:[0-9]+)(?:\/(?:[0-9]+))*)$/i`,
-          ['foo', 1],
+          String.raw`/^\/foo\/((?:[0-9]+)(?:\/(?:[0-9]+))*)$/`,
+          ['foo', 2],
         ],
       ])('uses the override of %s: %s', (file, path, re, parts) => {
-        const node = new PrefixTree(RESOLVED_OPTIONS).insert(
+        const node = createRootTreeNode(RESOLVED_OPTIONS).insert(
           file,
           file + '.vue'
         )
@@ -1546,61 +1639,64 @@ describe('Tree', () => {
       })
 
       it('uses the params.path regexp of a param of the override', () => {
-        const node = new PrefixTree(RESOLVED_OPTIONS).insert('[id]', '[id].vue')
+        const node = createRootTreeNode(RESOLVED_OPTIONS).insert(
+          '[id]',
+          '[id].vue'
+        )
         node.value.setOverride('[id]', {
           path: '/item/:slug',
           params: { path: { slug: { re: '\\d+' } } },
         })
 
-        expect(node.regexp).toBe(String.raw`/^\/item\/(\d+)$/i`)
+        expect(node.regexp).toBe(String.raw`/^\/item\/(\d+)$/`)
       })
     })
 
     describe('group', () => {
       it('handles multiple groups after param', () => {
-        checkRegexp('[username]/(user-home)/(nested)', /^\/([^/]+?)$/i, {
+        checkRegexp('[username]/(user-home)/(nested)', /^\/([^/]+?)$/, {
           matcherParts: [1],
         })
       })
 
       it('handles group after param with nested static', () => {
-        checkRegexp('[username]/(user)/profile', /^\/([^/]+?)\/profile$/i, {
+        checkRegexp('[username]/(user)/profile', /^\/([^/]+?)\/profile$/, {
           matcherParts: [1, 'profile'],
         })
       })
 
       it('handles group before param', () => {
-        checkRegexp('(admin)/[id]', /^\/([^/]+?)$/i, {
+        checkRegexp('(admin)/[id]', /^\/([^/]+?)$/, {
           matcherParts: [1],
         })
       })
 
       it('handles group between static and param', () => {
-        checkRegexp('users/(auth)/[id]', /^\/users\/([^/]+?)$/i, {
+        checkRegexp('users/(auth)/[id]', /^\/users\/([^/]+?)$/, {
           matcherParts: ['users', 1],
         })
       })
 
       it('handles group between two params', () => {
-        checkRegexp('[org]/(settings)/[id]', /^\/([^/]+?)\/([^/]+?)$/i, {
+        checkRegexp('[org]/(settings)/[id]', /^\/([^/]+?)\/([^/]+?)$/, {
           matcherParts: [1, 1],
         })
       })
 
       it('handles group between static segments', () => {
-        checkRegexp('users/(group)/profile', /^\/users\/profile$/i, {
+        checkRegexp('users/(group)/profile', /^\/users\/profile$/, {
           matcherParts: ['users', 'profile'],
         })
       })
 
       it('handles optional param followed by group', () => {
-        checkRegexp('[[id]]/(admin)/settings', /^(?:\/([^/]+?))?\/settings$/i, {
+        checkRegexp('[[id]]/(admin)/settings', /^(?:\/([^/]+?))?\/settings$/, {
           matcherParts: [1, 'settings'],
         })
       })
 
       it('handles deeply nested groups', () => {
-        checkRegexp('app/(dashboard)/(analytics)/[id]', /^\/app\/([^/]+?)$/i, {
+        checkRegexp('app/(dashboard)/(analytics)/[id]', /^\/app\/([^/]+?)$/, {
           matcherParts: ['app', 1],
         })
       })
@@ -1609,7 +1705,10 @@ describe('Tree', () => {
 
   describe('endsWithSplat', () => {
     function checkEndsWithSplat(path: string, expected: boolean) {
-      const node = new PrefixTree(RESOLVED_OPTIONS).insert(path, path + '.vue')
+      const node = createRootTreeNode(RESOLVED_OPTIONS).insert(
+        path,
+        path + '.vue'
+      )
       expect(node.endsWithSplat).toBe(expected)
     }
 
@@ -1630,6 +1729,12 @@ describe('Tree', () => {
       checkEndsWithSplat('[...path]-[id]', false)
     })
 
+    it('is true for an index or group child of a splat segment', () => {
+      checkEndsWithSplat('[...path]/index', true)
+      checkEndsWithSplat('a/[...path]/(group)', true)
+      checkEndsWithSplat('[...path]/(group)/index', true)
+    })
+
     it('is false for a child of a splat segment', () => {
       checkEndsWithSplat('[...path]/other', false)
       checkEndsWithSplat('[...path]/[id]', false)
@@ -1645,9 +1750,17 @@ describe('Tree', () => {
   // TODO: check warns with different order
   it.todo(`warns when a group's path conflicts with an existing file`)
 
+  it('uses decoded segments in pascal case names', () => {
+    const tree = createRootTreeNode(
+      resolveOptions({ getRouteName: getPascalCaseRouteName })
+    )
+    expect(tree.insert('café', 'café.vue').name).toBe('Café')
+    expect(tree.insert('[x+25]', '[x+25].vue').name).toBe('%')
+  })
+
   describe('dot nesting', () => {
     it('transforms dots into nested routes by default', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       tree.insert('users.new', 'users.new.vue')
       expect(tree.children.size).toBe(1)
       const users = tree.children.get('users.new')!
@@ -1660,7 +1773,7 @@ describe('Tree', () => {
     })
 
     it('can ignore dot nesting', () => {
-      const tree = new PrefixTree({
+      const tree = createRootTreeNode({
         ...RESOLVED_OPTIONS,
         pathParser: {
           dotNesting: false,
@@ -1681,7 +1794,7 @@ describe('Tree', () => {
 
   describe('Query params from definePage', () => {
     it('extracts query params from route overrides', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('users', 'users.vue')
 
       // Simulate definePage params extraction
@@ -1729,14 +1842,14 @@ describe('Tree', () => {
     })
 
     it('returns empty array when no query params defined', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('about', 'about.vue')
 
       expect(node.queryParams).toEqual([])
     })
 
     it('node.queryParams includes the query params from the parents', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const parent = tree.insert('org', 'org.vue')
       parent.setCustomRouteBlock('org.vue', {
         params: { query: { q: {} } },
@@ -1763,7 +1876,7 @@ describe('Tree', () => {
     })
 
     it('params includes both path and query params', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('posts/[id]', 'posts/[id].vue')
 
       node.setCustomRouteBlock('posts/[id].vue', {
@@ -1797,7 +1910,7 @@ describe('Tree', () => {
 
   describe('Path param parsers from definePage', () => {
     it('applies a parser from definePage to a plain path param', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('events/[when]', 'events/[when].vue')
 
       node.setCustomRouteBlock('events/[when].vue', {
@@ -1810,7 +1923,7 @@ describe('Tree', () => {
     })
 
     it('definePage path parser overrides the filename parser', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('events/[when=int]', 'events/[when=int].vue')
 
       node.setCustomRouteBlock('events/[when=int].vue', {
@@ -1826,7 +1939,7 @@ describe('Tree', () => {
     })
 
     it('does not warn when only the filename declares a parser', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('events/[when=int]', 'events/[when=int].vue')
 
       expect(node.pathParams).toEqual([
@@ -1836,7 +1949,7 @@ describe('Tree', () => {
     })
 
     it('leaves untouched path params when override only mentions some', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('[a]-[b=int]', '[a]-[b=int].vue')
 
       node.setCustomRouteBlock('[a]-[b=int].vue', {
@@ -1849,8 +1962,22 @@ describe('Tree', () => {
       ])
     })
 
+    it('ignores a param that is not in the segment of the page', () => {
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
+      const node = tree.insert(
+        'settings/[[tab]]/[[subtab]]',
+        'settings/[[tab]]/[[subtab]].vue'
+      )
+
+      node.setCustomRouteBlock('settings/[[tab]]/[[subtab]].vue', {
+        params: { path: { tab: 'int', subtab: 'int' } },
+      })
+
+      expect(node.pathParams.map(p => p.parser)).toEqual([null, 'int'])
+    })
+
     it('removes the filename parser when the override is null', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('events/[when=int]', 'events/[when=int].vue')
 
       node.setCustomRouteBlock('events/[when=int].vue', {
@@ -1865,7 +1992,7 @@ describe('Tree', () => {
     })
 
     it('restores the filename parser when the override is removed', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('[id=int]', '[id=int].vue')
       node.setCustomRouteBlock('[id=int].vue', {
         params: { path: { id: null } },
@@ -1877,7 +2004,7 @@ describe('Tree', () => {
     })
 
     it('warns again when the overrides change', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('[id=int]', '[id=int].vue')
       node.setCustomRouteBlock('[id=int].vue', {
         params: { path: { id: 'uuid' } },
@@ -1895,20 +2022,20 @@ describe('Tree', () => {
 
   describe('Path param custom regexp from definePage', () => {
     it('restores the default regexp when the override is removed', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('[id]', '[id].vue')
       node.setCustomRouteBlock('[id].vue', {
         params: { path: { id: { re: '\\d+' } } },
       })
-      expect(node.regexp).toBe('/^\\/(\\d+)$/i')
+      expect(node.regexp).toBe('/^\\/(\\d+)$/')
 
       node.setCustomRouteBlock('[id].vue', {})
       expect(node.pathParams).toMatchObject([{ re: null }])
-      expect(node.regexp).toBe('/^\\/([^/]+?)$/i')
+      expect(node.regexp).toBe('/^\\/([^/]+?)$/')
     })
 
     it('keeps the regexp source in the param', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('[org]', '[org].vue')
       node.setCustomRouteBlock('[org].vue', {
         params: { path: { org: { re: '@\\w+' } } },
@@ -1920,7 +2047,7 @@ describe('Tree', () => {
     })
 
     it('defaults the regexp to null', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('[org]', '[org].vue')
       node.setCustomRouteBlock('[org].vue', {
         params: { path: { org: { re: null } } },
@@ -1935,7 +2062,7 @@ describe('Tree', () => {
     })
 
     it('keeps the parser along the regexp', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('users/[id]', 'users/[id].vue')
       node.setCustomRouteBlock('users/[id].vue', {
         params: { path: { id: { parser: 'int', re: '\\d{3}' } } },
@@ -1945,7 +2072,7 @@ describe('Tree', () => {
     })
 
     it('keeps the filename parser when only the regexp is set', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('[id=int]', '[id=int].vue')
       node.setCustomRouteBlock('[id=int].vue', {
         params: { path: { id: { re: '\\d+' } } },
@@ -1956,7 +2083,7 @@ describe('Tree', () => {
     })
 
     it('prefers the params.path regexp over the inline one and warns', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('[id]', '[id].vue')
       node.setCustomRouteBlock('[id].vue', {
         path: '/foo/:id([0-9]+)',
@@ -1964,7 +2091,7 @@ describe('Tree', () => {
       })
 
       expect(node.pathParams[0]).toMatchObject({ re: '[a-z]+' })
-      expect(node.regexp).toBe(String.raw`/^\/foo\/([a-z]+)$/i`)
+      expect(node.regexp).toBe(String.raw`/^\/foo\/([a-z]+)$/`)
       expect('VUE_ROUTER_B0025').toHaveBeenWarnedTimes(1)
       // only once per param
       node.pathParams
@@ -1972,7 +2099,7 @@ describe('Tree', () => {
     })
 
     it('still validates the params.path regexp that replaces the inline one', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('[id]', '[id].vue')
       node.setCustomRouteBlock('[id].vue', {
         path: '/foo/:id([0-9]+)',
@@ -1985,7 +2112,7 @@ describe('Tree', () => {
     })
 
     it('does not warn when only the path declares a regexp', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('[id]', '[id].vue')
       node.setCustomRouteBlock('[id].vue', {
         path: '/foo/:id([0-9]+)',
@@ -1997,7 +2124,7 @@ describe('Tree', () => {
     })
 
     it('ignores regexps with capturing groups', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('[org]', '[org].vue')
       node.setCustomRouteBlock('[org].vue', {
         params: { path: { org: { re: '(@)\\w+' } } },
@@ -2008,7 +2135,7 @@ describe('Tree', () => {
     })
 
     it('ignores invalid regexps', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('[org]', '[org].vue')
       node.setCustomRouteBlock('[org].vue', {
         params: { path: { org: { re: '[a-' } } },
@@ -2019,7 +2146,7 @@ describe('Tree', () => {
     })
 
     it('ignores regexps that match an empty value', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('[org]', '[org].vue')
       node.setCustomRouteBlock('[org].vue', {
         params: { path: { org: { re: 'a*' } } },
@@ -2030,7 +2157,7 @@ describe('Tree', () => {
     })
 
     it('warns when a repeatable param regexp can match a slash', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('[parts]+', '[parts]+.vue')
       node.setCustomRouteBlock('[parts]+.vue', {
         params: { path: { parts: { re: '.+' } } },
@@ -2042,7 +2169,7 @@ describe('Tree', () => {
     })
 
     it('does not warn when a repeatable param regexp cannot match a slash', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('[parts]+', '[parts]+.vue')
       node.setCustomRouteBlock('[parts]+.vue', {
         params: { path: { parts: { re: '[^/]+' } } },
@@ -2053,7 +2180,7 @@ describe('Tree', () => {
     })
 
     it('does not warn when a non repeatable param regexp can match a slash', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('[org]', '[org].vue')
       node.setCustomRouteBlock('[org].vue', {
         params: { path: { org: { re: '.+' } } },
@@ -2064,19 +2191,28 @@ describe('Tree', () => {
     })
 
     it('generates a valid regexp with unescaped slashes in the source', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('[org]', '[org].vue')
       node.setCustomRouteBlock('[org].vue', {
         params: { path: { org: { re: 'a/b' } } },
       })
 
-      expect(node.regexp).toBe('/^\\/(a\\/b)$/i')
+      expect(node.regexp).toBe('/^\\/(a\\/b)$/')
     })
   })
 
   describe('_parent convention', () => {
+    it('rejects a _parent file at the root', () => {
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
+
+      expect(() => tree.insert('_parent', '_parent.vue')).toThrow(/root/)
+      expect('VUE_ROUTER_B0035').toHaveBeenWarned()
+      expect(tree.isRoot()).toBe(true)
+      expect(tree.children.size).toBe(0)
+    })
+
     it('handles _parent.vue as parent component', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       tree.insert('admin/_parent', 'admin/_parent.vue')
 
       const admin = tree.children.get('admin')!
@@ -2087,7 +2223,7 @@ describe('Tree', () => {
     })
 
     it('handles _parent.vue with sibling routes', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       tree.insert('admin/_parent', 'admin/_parent.vue')
       tree.insert('admin/dashboard', 'admin/dashboard.vue')
 
@@ -2098,7 +2234,7 @@ describe('Tree', () => {
     })
 
     it('handles named views with _parent@viewName', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       tree.insert('admin/_parent@sidebar', 'admin/_parent@sidebar.vue')
 
       const admin = tree.children.get('admin')!
@@ -2108,7 +2244,7 @@ describe('Tree', () => {
     })
 
     it('treats _parent nodes as non matchable', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       tree.insert('admin/_parent', 'admin/_parent.vue')
 
       const admin = tree.children.get('admin')!
@@ -2117,7 +2253,7 @@ describe('Tree', () => {
     })
 
     it('honors explicit name overrides for _parent', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const admin = tree.insert('admin/_parent', 'admin/_parent.vue')
       admin.setCustomRouteBlock('admin/_parent.vue', { name: 'Admin' })
 
@@ -2127,7 +2263,7 @@ describe('Tree', () => {
     })
 
     it('removes _parent.vue correctly', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       tree.insert('admin/_parent', 'admin/_parent.vue')
       tree.insert('admin/dashboard', 'admin/dashboard.vue')
 
@@ -2139,7 +2275,7 @@ describe('Tree', () => {
     })
 
     it('removes folder when _parent and all children removed', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       tree.insert('admin/_parent', 'admin/_parent.vue')
       tree.remove('admin/_parent')
 
@@ -2147,7 +2283,7 @@ describe('Tree', () => {
     })
 
     it('handles deeply nested _parent', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       tree.insert('a/b/c/_parent', 'a/b/c/_parent.vue')
 
       const c = tree.children.get('a')!.children.get('b')!.children.get('c')!
@@ -2155,37 +2291,100 @@ describe('Tree', () => {
       expect(c.children.has('_parent')).toBe(false)
     })
 
-    it('does not flag named views as conflicts', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+    // https://github.com/vuejs/router/issues/2791
+    it('does not report records with the same URL', () => {
+      const tree = new RouteTree(RESOLVED_OPTIONS)
+      tree.insert('foo', 'foo.vue')
+      tree.insert('(group)/foo', '(group)/foo.vue')
+      tree
+        .insert('bar', 'bar.vue')
+        .setCustomRouteBlock('bar.vue', { path: '/foo' })
+
+      expect(collectReplacedFiles(tree)).toEqual([])
+    })
+
+    it('does not report routes deleted by extendRoute()', () => {
+      const tree = new RouteTree(RESOLVED_OPTIONS)
+      tree.insert('foo', 'foo.vue')
+      new EditableTreeNode(
+        tree.insert('foo@default', 'foo@default.vue')
+      ).delete()
+
+      expect(collectReplacedFiles(tree)).toEqual([])
+    })
+
+    it('reports files replaced in the same view', () => {
+      const tree = new RouteTree(RESOLVED_OPTIONS)
+      tree.insert('foo', 'foo.vue')
+      tree.insert('foo@default', 'foo@default.vue')
+
+      expect(collectReplacedFiles(tree)).toEqual([
+        {
+          fullPath: '/foo',
+          used: ['foo.vue'],
+          replaced: ['foo@default.vue'],
+        },
+      ])
+    })
+
+    it('uses the plain file over an explicit @default view', () => {
+      const first = new RouteTree(RESOLVED_OPTIONS)
+      first.insert('foo@default', 'foo@default.vue')
+      expect(
+        first.insert('foo', 'foo.vue').value.components.get('default')
+      ).toBe('foo.vue')
+
+      const second = new RouteTree(RESOLVED_OPTIONS)
+      second.insert('foo', 'foo.vue')
+      expect(
+        second
+          .insert('foo@default', 'foo@default.vue')
+          .value.components.get('default')
+      ).toBe('foo.vue')
+    })
+
+    it('does not report named views', () => {
+      const tree = new RouteTree(RESOLVED_OPTIONS)
       tree.insert('posts/index', 'posts/index.vue')
       tree.insert('posts/index@header', 'posts/index@header.vue')
 
-      expect(collectDuplicatedRouteNodes(tree)).toEqual([])
+      expect(collectReplacedFiles(tree)).toEqual([])
     })
 
-    it('collects _parent conflicts', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
-      const nested = tree.insert('nested', 'nested.vue')
-      const parent = tree.insert('nested/_parent', 'nested/_parent.vue')
+    it('reports the file replaced by _parent', () => {
+      const tree = new RouteTree(RESOLVED_OPTIONS)
+      tree.insert('nested', 'nested.vue')
+      tree.insert('nested/_parent', 'nested/_parent.vue')
+      // same URL as the parent but nested in it
       tree.insert('nested/index', 'nested/index.vue')
       tree.insert('nested/other', 'nested/other.vue')
 
-      expect(collectDuplicatedRouteNodes(tree)).toEqual([
-        [
-          {
-            filePath: 'nested.vue',
-            node: nested,
-          },
-          {
-            filePath: 'nested/_parent.vue',
-            node: parent,
-          },
-        ],
+      expect(collectReplacedFiles(tree)).toEqual([
+        {
+          fullPath: '/nested',
+          used: ['nested/_parent.vue'],
+          replaced: ['nested.vue'],
+        },
+      ])
+    })
+
+    it('uses _parent over the same-name file inserted after it', () => {
+      const tree = new RouteTree(RESOLVED_OPTIONS)
+      tree.insert('nested/_parent', 'nested/_parent.vue')
+      const nested = tree.insert('nested', 'nested.vue')
+
+      expect(nested.value.components.get('default')).toBe('nested/_parent.vue')
+      expect(collectReplacedFiles(tree)).toEqual([
+        {
+          fullPath: '/nested',
+          used: ['nested/_parent.vue'],
+          replaced: ['nested.vue'],
+        },
       ])
     })
 
     it('keeps nested children when removing same-name file', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = new RouteTree(RESOLVED_OPTIONS)
       tree.insert('nested', 'nested.vue')
       tree.insert('nested/_parent', 'nested/_parent.vue')
       tree.insert('nested/index', 'nested/index.vue')
@@ -2199,11 +2398,90 @@ describe('Tree', () => {
       expect(nested.children.has('index')).toBe(true)
       expect(nested.children.has('other')).toBe(true)
     })
+
+    it('does not restore the same-name file when removing _parent', () => {
+      const tree = new RouteTree(RESOLVED_OPTIONS)
+      tree.insert('nested/_parent', 'nested/_parent.vue')
+      tree.insert('nested', 'nested.vue')
+      tree.insert('nested/child', 'nested/child.vue')
+
+      tree.removeChild('nested/_parent.vue')
+
+      const nested = tree.children.get('nested')!
+      // nested.vue is still on disk but the tree is not rescanned
+      expect(nested.value.components.has('default')).toBe(false)
+      expect(nested.children.has('child')).toBe(true)
+    })
+
+    it('keeps _parent node when removing its last child', () => {
+      const tree = new RouteTree(RESOLVED_OPTIONS)
+      tree.insert('users/_parent', 'users/_parent.vue')
+      tree.insert('users/[id]', 'users/[id].vue')
+
+      tree.removeChild('users/[id].vue')
+
+      expect(tree.children.get('users')?.value.components.get('default')).toBe(
+        'users/_parent.vue'
+      )
+    })
+
+    it('keeps _parent node when its last child deletes itself', () => {
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
+      tree.insert('users/_parent', 'users/_parent.vue')
+      tree.insert('users/[id]', 'users/[id].vue').delete()
+
+      expect(tree.children.get('users')?.value.components.get('default')).toBe(
+        'users/_parent.vue'
+      )
+    })
+  })
+
+  describe('removing files', () => {
+    it('clears the meta of a removed view', () => {
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
+      const node = tree.insert('index', 'index.vue')
+      tree.insert('index@aux', 'index@aux.vue')
+      node.value.setDefinePageMeta('index.vue', { from: 'index' })
+      node.value.setDefinePageMeta('index@aux.vue', { from: 'aux' })
+
+      tree.remove('index@aux')
+
+      expect(node.value.components.has('aux')).toBe(false)
+      expect(node.meta).toEqual({ from: 'index' })
+    })
+
+    it('clears the meta of a removed _parent file', () => {
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
+      const admin = tree.insert('admin/_parent', 'admin/_parent.vue')
+      tree.insert('admin/dashboard', 'admin/dashboard.vue')
+      admin.value.setDefinePageMeta('admin/_parent.vue', { layout: 'admin' })
+      admin.setDefinePageImport('admin/_parent.vue', true, ['layout'])
+
+      tree.remove('admin/_parent')
+
+      expect(admin.meta).toEqual({})
+      expect(admin.fileNeedsDefinePageImport('admin/_parent.vue')).toBe(false)
+      expect(admin.children.has('dashboard')).toBe(true)
+    })
+
+    it('clears the meta of a removed file when its node survives', () => {
+      const tree = new RouteTree(RESOLVED_OPTIONS)
+      const node = tree.insert('index', 'index.vue')
+      tree.insert('index@aux', 'index@aux.vue')
+      tree.insert('index/child', 'index/child.vue')
+      node.value.setDefinePageMeta('index.vue', { from: 'index' })
+      node.value.setDefinePageMeta('index@aux.vue', { from: 'aux' })
+
+      tree.removeChild('index@aux.vue')
+
+      expect(node.meta).toEqual({ from: 'index' })
+      expect(node.children.has('child')).toBe(true)
+    })
   })
 
   describe('Invalid param names in file names', () => {
     it('strips invalid characters from the param name', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       expect(tree.insert('[my-param!]', 'a.vue').value).toMatchObject({
         params: [{ paramName: 'myparam' }],
         fullPath: '/:myparam',
@@ -2216,7 +2494,7 @@ describe('Tree', () => {
     })
 
     it('keeps modifiers, splats, and parsers', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       expect(tree.insert('[[my-id]]+', 'a.vue').value).toMatchObject({
         params: [{ paramName: 'myid', optional: true, repeatable: true }],
         fullPath: '/:myid*',
@@ -2233,7 +2511,7 @@ describe('Tree', () => {
     })
 
     it('warns about empty param names', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       expect(tree.insert('[[]]+', 'a.vue').value).toMatchObject({
         params: [{ paramName: '' }],
       })
@@ -2246,11 +2524,22 @@ describe('Tree', () => {
       expect('VUE_ROUTER_B0027').toHaveBeenWarnedTimes(1)
       expect('VUE_ROUTER_B0028').toHaveBeenWarnedTimes(2)
     })
+
+    it('warns about repeatable params that are not a whole segment', () => {
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
+      tree.insert('set.[ids]+.other', 'a.vue').pathParams
+      tree.insert('[[ids]]+', 'b.vue').pathParams
+      expect('VUE_ROUTER_B0029').not.toHaveBeenWarned()
+
+      tree.insert('rep-[ids]+', 'c.vue').pathParams
+      tree.insert('[[ids]]+-end', 'd.vue').pathParams
+      expect('VUE_ROUTER_B0029').toHaveBeenWarnedTimes(2)
+    })
   })
 
   describe('Empty parameter names', () => {
     it('assigns default name "pathMatch" to empty parameter names', () => {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       let node = tree.insertParsedPath('/:()bar', 'test.vue')
 
       expect(
@@ -2309,6 +2598,55 @@ describe('Tree', () => {
         })
         expect(node.value.pathParams[2]).toMatchObject({ paramName: 'b' })
       }
+    })
+  })
+})
+
+describe('createRouteTree', () => {
+  it('resolves the options', () => {
+    const tree = createRouteTree({
+      pathParser: { dotNesting: false },
+      getRouteName: node => node.value.rawSegment.toUpperCase(),
+    })
+    const node = tree.insert('a.b', 'a.b.vue')
+    expect(node.fullPath).toBe('/a.b')
+    expect(node.name).toBe('A.B')
+  })
+
+  it('clears the tree', () => {
+    const tree = createRouteTree()
+    tree.insert('users/[id]', 'users/[id].vue')
+    tree.clear()
+    expect(tree.children.size).toBe(0)
+    expect(tree.insert('users/[id]', 'users/[id].vue').fullPath).toBe(
+      '/users/:id'
+    )
+  })
+  describe('props', () => {
+    it('reads the props of the file of each view', () => {
+      const tree = createRouteTree()
+      const node = tree.insert('users', 'users.vue')
+      tree.insert('users@aside', 'users@aside.vue')
+      node.setCustomRouteBlock('users.vue', { props: true })
+      expect(node.props).toEqual({ default: true })
+    })
+
+    it('returns the params of the route and its children as prop names', () => {
+      const tree = createRouteTree()
+      tree.insert('[org]', '[org].vue').setCustomRouteBlock('[org].vue', {
+        props: true,
+      })
+      tree.insert('[org]/[repo]', '[org]/[repo].vue')
+      tree.insert('[org]@aside', '[org]@aside.vue')
+      expect(tree.getPropParamNames('[org].vue')).toEqual(['org', 'repo'])
+      expect(tree.getPropParamNames('[org]@aside.vue')).toEqual([])
+      expect(tree.getPropParamNames('[org]/[repo].vue')).toEqual([])
+    })
+
+    it('ignores Object.prototype keys as view names', () => {
+      const tree = createRouteTree()
+      tree.insert('[id]@constructor', '[id]@constructor.vue')
+      expect(tree.getPropParamNames('[id]@constructor.vue')).toEqual([])
     })
   })
 })

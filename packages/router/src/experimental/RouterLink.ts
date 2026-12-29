@@ -5,10 +5,15 @@ import {
   h,
   inject,
   type VNode,
+  type HTMLAttributes,
   toValue,
   watchEffect,
+  type ComputedRef,
+  type InjectionKey,
   type MaybeRefOrGetter,
   type PropType,
+  type Ref,
+  type UnwrapRef,
 } from 'vue'
 import { routerKey, routerViewLocationKey } from '../injectionSymbols'
 import { isSameRouteLocationParams } from '../location'
@@ -19,24 +24,80 @@ import {
   shouldHandleLinkClick,
   includesParams,
   preferSingleVNode,
-  type RouterLinkProps,
+  type RouterLinkOptions,
+  type RouterLinkProps as ClassicRouterLinkProps,
   type RouterLinkPropsTyped,
-  type RouterLinkSlotScope,
   type UseLinkDevtoolsContext,
-  type UseLinkReturn,
 } from '../RouterLink'
 import type { NavigationFailure } from '../errors'
-import type { RouteLocationRaw } from '../typed-routes'
+import type {
+  RouteLocationRaw,
+  RouteLocationResolved,
+  RouteMap,
+} from '../typed-routes'
 import type {
   EXPERIMENTAL_Router,
   EXPERIMENTAL_RouteRecordNormalized,
 } from './router'
+import type {
+  EXPERIMENTAL_RouteLocationNormalized,
+  EXPERIMENTAL_RouteLocationResolved,
+} from './route-location'
 
-export type {
-  RouterLinkI as _RouterLinkI,
-  RouterLinkProps,
-  RouterLinkSlotScope,
-  UseLinkReturn,
+export type { RouterLinkI as _RouterLinkI }
+
+// TODO(v6): the injection key is typed with the classic locations
+const experimental_routerViewLocationKey =
+  routerViewLocationKey as unknown as InjectionKey<
+    Ref<EXPERIMENTAL_RouteLocationNormalized>
+  >
+
+/**
+ * Return type of {@link useLink}.
+ */
+export interface UseLinkReturn<Name extends keyof RouteMap = keyof RouteMap> {
+  route: ComputedRef<EXPERIMENTAL_RouteLocationResolved<Name>>
+  href: ComputedRef<string>
+  isActive: ComputedRef<boolean>
+  isExactActive: ComputedRef<boolean>
+  navigate(e?: MouseEvent): Promise<void | NavigationFailure>
+}
+
+/**
+ * Scope passed to the default slot of {@link RouterLink}. Same as the return
+ * of {@link useLink} with refs unwrapped. `route` is the classic location
+ * unless `TypesConfig['Router']` is an experimental router.
+ */
+export type RouterLinkSlotScope<Name extends keyof RouteMap = keyof RouteMap> =
+  Omit<UnwrapRef<UseLinkReturn<Name>>, 'route'> & {
+    route: RouteLocationResolved<Name>
+  }
+
+/**
+ * Props of the experimental {@link RouterLink}.
+ */
+export interface RouterLinkProps extends RouterLinkOptions {
+  /**
+   * Whether RouterLink should not wrap its content in an `a` tag. Useful when
+   * using `v-slot` to create a custom RouterLink
+   */
+  custom?: boolean
+  /**
+   * Computes the class of this link. Replaces the `linkClass` option of the
+   * router.
+   */
+  linkClass?: LinkClass
+  /**
+   * Value passed to the attribute `aria-current` when the link is exact active.
+   *
+   * @defaultValue `'page'`
+   */
+  ariaCurrentValue?: ClassicRouterLinkProps['ariaCurrentValue']
+  /**
+   * Pass the returned promise of `router.push()` to
+   * `document.startViewTransition()` if supported.
+   */
+  viewTransition?: boolean
 }
 
 /**
@@ -60,12 +121,84 @@ const indexOfRecord = (matched: Record_[], record: Record_) =>
   matched.findIndex(r => orig(r) === orig(record))
 
 /**
+ * Active state of a link: `0` is inactive, `1` is active, `2` is exact active.
+ */
+export type LinkActiveState = 0 | 1 | 2
+
+/**
+ * The link is active if its last route record is in the current matched
+ * records and the current params include its params. It is exact active if
+ * that record is the last one and the params are the same. A link to an index
+ * child is active through its parent, even across groups without a path.
+ *
+ * @internal Exposed for integrations (e.g. Nuxt). Not covered by semver.
+ */
+export const getLinkActiveState = (
+  target: EXPERIMENTAL_RouteLocationNormalized,
+  current: EXPERIMENTAL_RouteLocationNormalized
+): LinkActiveState => {
+  const { matched } = target
+  const currentMatched = current.matched
+  const record = matched.at(-1)
+  if (!record) return 0
+  let i = indexOfRecord(currentMatched, record)
+  let parent = record.parent
+  // skip groups: they have no path
+  while (parent && !parent.path) parent = parent.parent
+  // an index child shares the path matcher of its parent: on a sibling of
+  // the index child, the link is active through the parent
+  if (
+    i < 0 &&
+    parent &&
+    orig(record)!.path === orig(parent)!.path &&
+    orig(currentMatched.at(-1))?.path !== orig(parent)!.path
+  ) {
+    i = indexOfRecord(currentMatched, parent)
+  }
+  // includesParams and isSameRouteLocationParams compare differently (e.g.
+  // `'1'` vs `['1']`) but the resolver parses params from the built URL, so
+  // both sides always have the same shape
+  return i < 0 || !includesParams(current.params, target.params)
+    ? 0
+    : i === currentMatched.length - 1 &&
+        isSameRouteLocationParams(current.params, target.params)
+      ? 2
+      : 1
+}
+
+/**
+ * Returns the class of a {@link RouterLink}. `state` is the active state of
+ * the link: `target` is its resolved location and `current` is the route of
+ * the closest `RouterView`.
+ */
+export type LinkClass = (
+  state: LinkActiveState,
+  target: EXPERIMENTAL_RouteLocationResolved,
+  current: EXPERIMENTAL_RouteLocationNormalized
+) => HTMLAttributes['class']
+
+/**
+ * Creates a {@link LinkClass} that adds `active` to active links and `exact`
+ * to exact active links.
+ *
+ * @internal
+ */
+export const createLinkClass =
+  (
+    active = 'router-link-active',
+    exact = 'router-link-exact-active'
+  ): LinkClass =>
+  state => ({ [active]: state > 0, [exact]: state > 1 })
+
+const defaultLinkClass = /*#__PURE__*/ createLinkClass()
+
+/**
  * Returns the behavior of a {@link RouterLink} without the rendering part.
  * Active states compare against the route of the closest `RouterView`.
  */
 export function useLink(options: UseLinkOptions): UseLinkReturn {
   const router = inject(routerKey) as unknown as EXPERIMENTAL_Router
-  const currentRoute = inject(routerViewLocationKey)!
+  const currentRoute = inject(experimental_routerViewLocationKey)!
 
   const route = computed(() => {
     const to = toValue(options.to)
@@ -75,33 +208,9 @@ export function useLink(options: UseLinkOptions): UseLinkReturn {
     return router.resolve(to)
   })
 
-  // 0: inactive, 1: active, 2: exact active
-  const state = computed<number>(() => {
-    const target = route.value
-    const matched = target.matched as unknown as Record_[]
-    const current = currentRoute.value
-    const currentMatched = current.matched as unknown as Record_[]
-    const record = matched.at(-1)
-    if (!record) return 0
-    let i = indexOfRecord(currentMatched, record)
-    const parent = matched.at(-2)
-    // an index child shares the path matcher of its parent: on a sibling of
-    // the index child, the link is active through the parent
-    if (
-      i < 0 &&
-      parent &&
-      orig(record)!.path === orig(parent)!.path &&
-      orig(currentMatched.at(-1))?.path !== orig(parent)!.path
-    ) {
-      i = indexOfRecord(currentMatched, parent)
-    }
-    return i < 0 || !includesParams(current.params, target.params)
-      ? 0
-      : i === currentMatched.length - 1 &&
-          isSameRouteLocationParams(current.params, target.params)
-        ? 2
-        : 1
-  })
+  const state = computed(() =>
+    getLinkActiveState(route.value, currentRoute.value)
+  )
 
   const isActive = computed(() => state.value > 0)
   const isExactActive = computed(() => state.value > 1)
@@ -135,7 +244,7 @@ export function useLink(options: UseLinkOptions): UseLinkReturn {
       ;(instance.__vrl_devtools ||= []).push(ctx)
       watchEffect(
         () => {
-          ctx.route = route.value
+          ctx.route = route.value as unknown as UseLinkDevtoolsContext['route']
           ctx.isActive = isActive.value
           ctx.isExactActive = isExactActive.value
           ctx.error = isRouteLocation(toValue(options.to))
@@ -164,9 +273,8 @@ export const RouterLinkImpl = /*#__PURE__*/ defineComponent({
       required: true,
     },
     replace: Boolean,
-    activeClass: String,
-    exactActiveClass: String,
     custom: Boolean,
+    linkClass: Function as PropType<LinkClass>,
     ariaCurrentValue: {
       type: String as PropType<RouterLinkProps['ariaCurrentValue']>,
       default: 'page',
@@ -184,7 +292,8 @@ export const RouterLinkImpl = /*#__PURE__*/ defineComponent({
     const { route, isActive, isExactActive, navigate } = useLink(
       props as UseLinkOptions
     )
-    const { options } = inject(routerKey)!
+    const { options } = inject(routerKey) as unknown as EXPERIMENTAL_Router
+    const currentRoute = inject(experimental_routerViewLocationKey)!
 
     return () => {
       const r = route.value
@@ -209,14 +318,11 @@ export const RouterLinkImpl = /*#__PURE__*/ defineComponent({
               'aria-current': exact ? props.ariaCurrentValue : null,
               href: r.href,
               onClick: navigate,
-              class: {
-                [props.activeClass ??
-                options.linkActiveClass ??
-                'router-link-active']: active,
-                [props.exactActiveClass ??
-                options.linkExactActiveClass ??
-                'router-link-exact-active']: exact,
-              },
+              class: (props.linkClass || options.linkClass || defaultLinkClass)(
+                (+active + +exact) as LinkActiveState,
+                r,
+                currentRoute.value
+              ),
             },
             children
           )
@@ -237,7 +343,7 @@ export const RouterLink: RouterLinkI = RouterLinkImpl as any
  */
 interface RouterLinkI {
   new <Custom extends boolean | undefined = boolean | undefined>(): {
-    $props: RouterLinkPropsTyped<Custom>
+    $props: RouterLinkPropsTyped<Custom, RouterLinkProps>
     $slots: {
       default?: (scope: RouterLinkSlotScope) => VNode[]
     }

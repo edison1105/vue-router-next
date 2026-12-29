@@ -1,10 +1,17 @@
 import type {
   RouteLocationOptions,
   RouteQueryAndHash,
+  _IfExperimentalRouter,
   _RouteLocationBase,
   RouteLocationMatched,
   RouteParamsRawGeneric,
 } from '../types'
+import type {
+  EXPERIMENTAL_RouteLocationAsNamedTyped,
+  EXPERIMENTAL_RouteLocationAsRelativeTyped,
+  EXPERIMENTAL_RouteLocationNormalized,
+  EXPERIMENTAL_RouteLocationResolved,
+} from '../experimental/route-location'
 import type { _LiteralUnion } from '../types/utils'
 // inlining the type as it avoids code splitting issues
 import type {
@@ -159,7 +166,11 @@ export type RouteLocationAsRelativeTypedList<
   RouteMap extends { [K in keyof RouteMap]: RouteRecordInfoGeneric } =
     RouteMapGeneric,
 > = {
-  [N in keyof RouteMap]: RouteLocationAsRelativeTyped<RouteMap, N>
+  [N in keyof RouteMap]: _IfExperimentalRouter<
+    | EXPERIMENTAL_RouteLocationAsNamedTyped<RouteMap, N>
+    | EXPERIMENTAL_RouteLocationAsRelativeTyped<RouteMap, N>,
+    RouteLocationAsRelativeTyped<RouteMap, N>
+  >
 }
 
 /**
@@ -260,9 +271,12 @@ export type RouteLocationResolvedTypedList<
  * {@link RouteLocationRaw} resolved using the matcher
  */
 export type RouteLocation<Name extends keyof RouteMap = keyof RouteMap> =
-  RouteMapGeneric extends RouteMap
-    ? RouteLocationGeneric
-    : RouteLocationTypedList<RouteMap>[Name]
+  _IfExperimentalRouter<
+    EXPERIMENTAL_RouteLocationNormalized<Name>,
+    RouteMapGeneric extends RouteMap
+      ? RouteLocationGeneric
+      : RouteLocationTypedList<RouteMap>[Name]
+  >
 
 /**
  * Similar to {@link RouteLocation} but its
@@ -270,9 +284,12 @@ export type RouteLocation<Name extends keyof RouteMap = keyof RouteMap> =
  */
 export type RouteLocationNormalized<
   Name extends keyof RouteMap = keyof RouteMap,
-> = RouteMapGeneric extends RouteMap
-  ? RouteLocationNormalizedGeneric
-  : RouteLocationNormalizedTypedList<RouteMap>[Name]
+> = _IfExperimentalRouter<
+  EXPERIMENTAL_RouteLocationNormalized<Name>,
+  RouteMapGeneric extends RouteMap
+    ? RouteLocationNormalizedGeneric
+    : RouteLocationNormalizedTypedList<RouteMap>[Name]
+>
 
 /**
  * Similar to {@link RouteLocationNormalized} but its `components` do not contain any function to lazy load components.
@@ -280,9 +297,12 @@ export type RouteLocationNormalized<
  */
 export type RouteLocationNormalizedLoaded<
   Name extends keyof RouteMap = keyof RouteMap,
-> = RouteMapGeneric extends RouteMap
-  ? RouteLocationNormalizedLoadedGeneric
-  : RouteLocationNormalizedLoadedTypedList<RouteMap>[Name]
+> = _IfExperimentalRouter<
+  EXPERIMENTAL_RouteLocationNormalized<Name>,
+  RouteMapGeneric extends RouteMap
+    ? RouteLocationNormalizedLoadedGeneric
+    : RouteLocationNormalizedLoadedTypedList<RouteMap>[Name]
+>
 
 /**
  * Route location relative to the current location. It accepts other properties than `path` like `params`, `query` and
@@ -299,9 +319,12 @@ export type RouteLocationAsRelative<
  */
 export type RouteLocationResolved<
   Name extends keyof RouteMap = keyof RouteMap,
-> = RouteMapGeneric extends RouteMap
-  ? RouteLocationResolvedGeneric
-  : RouteLocationResolvedTypedList<RouteMap>[Name]
+> = _IfExperimentalRouter<
+  EXPERIMENTAL_RouteLocationResolved<Name>,
+  RouteMapGeneric extends RouteMap
+    ? RouteLocationResolvedGeneric
+    : RouteLocationResolvedTypedList<RouteMap>[Name]
+>
 
 /**
  * Same as {@link RouteLocationAsPath} but as a string literal.
@@ -325,11 +348,9 @@ export type RouteLocationAsPath<Name extends keyof RouteMap = keyof RouteMap> =
  */
 export type RouteLocationRaw<Name extends keyof RouteMap = keyof RouteMap> =
   RouteMapGeneric extends RouteMap
-    ?
-        | RouteLocationAsString
-        | RouteLocationAsRelativeGeneric
-        | RouteLocationAsPathGeneric
-    :
-        | _LiteralUnion<RouteLocationAsStringTypedList<RouteMap>[Name], string>
-        | RouteLocationAsRelativeTypedList<RouteMap>[Name]
-        | RouteLocationAsPathTypedList<RouteMap>[Name]
+    ? | RouteLocationAsString
+      | RouteLocationAsRelativeGeneric
+      | RouteLocationAsPathGeneric
+    : | _LiteralUnion<RouteLocationAsStringTypedList<RouteMap>[Name], string>
+      | RouteLocationAsRelativeTypedList<RouteMap>[Name]
+      | RouteLocationAsPathTypedList<RouteMap>[Name]

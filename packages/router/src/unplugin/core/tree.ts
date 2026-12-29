@@ -1,4 +1,5 @@
-import { type ResolvedOptions } from '../options'
+import { Score } from '../../experimental/route-resolver/matchers/path-score'
+import { resolveOptions, type Options, type ResolvedOptions } from '../options'
 import {
   CONVENTION_OVERRIDE_NAME,
   createTreeNodeValue,
@@ -10,16 +11,14 @@ import {
   type TreeParam,
   type TreePathParam,
   type TreeQueryParam,
+  type TreeQueryParser,
   type TreeHashParam,
 } from './treeNodeValue'
 import type { TreeNodeValue } from './treeNodeValue'
 import type { CustomRouteBlock } from './customBlock'
 import { ESCAPED_TRAILING_SLASH_RE } from './utils'
 import type { RouteMeta } from '../../types'
-
-export interface TreeNodeOptions extends ResolvedOptions {
-  treeNodeOptions?: TreeNodeValueOptions
-}
+import { diagnostics } from '../diagnostics'
 
 /**
  * Parts used by MatcherPatternPathDynamic to match a route.
@@ -58,14 +57,22 @@ export class TreeNode {
   /**
    * Plugin options taken into account by the tree.
    */
-  options: TreeNodeOptions
+  options: ResolvedOptions
 
   /**
-   * Set of file paths that use `definePage()` with runtime properties (meta, props, etc.) that require a `?definePage`
-   * import at build time. Tracked per-file to avoid race conditions when multiple files (e.g. named views) map to the
-   * same node.
+   * File paths that use `definePage()` with runtime properties (meta, props, etc.) that require a `?definePage`
+   * import at build time, with the `meta` keys whose values only exist at runtime. Tracked per-file to avoid race
+   * conditions when multiple files (e.g. named views) map to the same node.
    */
-  private _needsDefinePageImport: Set<string> = new Set()
+  protected _needsDefinePageImport: Map<string, string[]> = new Map()
+
+  /**
+   * View names set by a `_parent` file. They take precedence over a sibling
+   * file like `nested.vue`.
+   *
+   * @internal
+   */
+  _parentViews: Set<string> = new Set()
 
   /**
    * Whether at least one component file uses `definePage()` with runtime properties (meta, props, etc.) that require a
@@ -77,10 +84,18 @@ export class TreeNode {
 
   /**
    * Mark whether a file needs a `?definePage` import.
+   *
+   * @param filePath - file path of the page
+   * @param needsImport - whether `definePage()` has properties that only exist at runtime
+   * @param runtimeMetaKeys - `meta` keys whose values only exist at runtime
    */
-  setDefinePageImport(filePath: string, needsImport: boolean) {
+  setDefinePageImport(
+    filePath: string,
+    needsImport: boolean,
+    runtimeMetaKeys: string[] = []
+  ) {
     if (needsImport) {
-      this._needsDefinePageImport.add(filePath)
+      this._needsDefinePageImport.set(filePath, runtimeMetaKeys)
     } else {
       this._needsDefinePageImport.delete(filePath)
     }
@@ -94,24 +109,41 @@ export class TreeNode {
   }
 
   /**
+   * Returns the file whose `definePage()` sets `meta[key]` to a value that
+   * only exists at runtime and is not set at build time.
+   *
+   * @internal
+   */
+  getRuntimeMetaFile(key: string): string | undefined {
+    if (
+      this.value._metaReplaced ||
+      Object.hasOwn(this.value.edits?.meta ?? {}, key)
+    ) {
+      return undefined
+    }
+    for (const [filePath, keys] of this._needsDefinePageImport) {
+      if (keys.includes(key)) return filePath
+    }
+    return undefined
+  }
+
+  /**
    * Creates a new tree node.
    *
-   * @param options - TreeNodeOptions shared by all nodes
+   * @param options - options shared by all nodes
    * @param pathSegment - path segment of this node e.g. `users` or `:id`
    * @param parent
+   * @param valueOptions - how to parse `pathSegment`, only for this node
    */
   constructor(
-    options: TreeNodeOptions,
+    options: ResolvedOptions,
     pathSegment: string,
-    parent?: TreeNode
+    parent?: TreeNode,
+    valueOptions: TreeNodeValueOptions = options.pathParser
   ) {
     this.options = options
     this.parent = parent
-    this.value = createTreeNodeValue(
-      pathSegment,
-      parent?.value,
-      options.treeNodeOptions || options.pathParser
-    )
+    this.value = createTreeNodeValue(pathSegment, parent?.value, valueOptions)
   }
 
   /**
@@ -121,26 +153,39 @@ export class TreeNode {
    * @param filePath - file path, must be a file (not a folder)
    */
   insert(path: string, filePath: string): TreeNode {
-    const { tail, segment, viewName } = splitFilePath(path)
+    const { tail, segment, viewName, explicitView } = splitFilePath(path)
 
     // _parent.vue is set on the current node to handle nesting
     // similar to nested.vue when we have a folder nested/
     if (segment === '_parent' && !tail) {
+      // the root is not a route: it cannot have a parent component
+      if (this.isRoot()) {
+        throw diagnostics.VUE_ROUTER_B0035({ routePath: path })
+      }
       // a parent can't be matched, equivalent to name: false unless
       // overridden by the user
       this.value.setOverride(CONVENTION_OVERRIDE_NAME, { name: false })
       this.value.components.set(viewName, filePath)
+      this._parentViews.add(viewName)
       return this
     }
 
     if (!this.children.has(segment)) {
       this.children.set(segment, new TreeNode(this.options, segment, this))
-    } // TODO: else error or still override?
+    }
     const child = this.children.get(segment)!
 
     // we reached the end of the filePath, therefore it's a component
     if (!tail) {
-      child.value.components.set(viewName, filePath)
+      // `foo.vue` is preferred over `foo@default.vue`, so an explicit
+      // `@default` view only applies when no other file defines it
+      const isRedundantDefaultView =
+        explicitView &&
+        viewName === 'default' &&
+        child.value.components.has(viewName)
+      if (!child._parentViews.has(viewName) && !isRedundantDefaultView) {
+        child.value.components.set(viewName, filePath)
+      }
     } else {
       return child.insert(tail, filePath)
     }
@@ -150,29 +195,22 @@ export class TreeNode {
   /**
    * Adds a path that has already been parsed to the tree. `path` cannot start with a `/`. This method is similar to
    * `insert` but the path argument should be already parsed. e.g. `users/:id` for a file named `users/[id].vue`.
+   * An existing child with the same `path` is reused and keeps its children.
    *
    * @param path - path segment to insert, already parsed (e.g. users/:id)
-   * @param filePath - file path, defaults to path for convenience and testing
+   * @param filePath - file path, defaults to path for convenience and testing. `null` adds no component
    */
-  insertParsedPath(path: string, filePath: string = path): TreeNode {
-    // TODO: allow null filePath?
-    const isComponent = true
+  insertParsedPath(path: string, filePath: string | null = path): TreeNode {
+    let node = this.children.get(path)
+    if (!node) {
+      node = new TreeNode(this.options, path, this, {
+        ...this.options.pathParser,
+        format: 'path',
+      })
+      this.children.set(path, node)
+    }
 
-    const node = new TreeNode(
-      {
-        ...this.options,
-        // force the format to raw
-        treeNodeOptions: {
-          ...this.options.pathParser,
-          format: 'path',
-        },
-      },
-      path,
-      this
-    )
-    this.children.set(path, node)
-
-    if (isComponent) {
+    if (filePath != null) {
       // TODO: allow a way to set the view name
       node.value.components.set('default', filePath)
     }
@@ -192,6 +230,16 @@ export class TreeNode {
     routeBlock: CustomRouteBlock | undefined
   ) {
     this.value.setOverride(filePath, routeBlock)
+  }
+
+  /**
+   * Set the static `meta` extracted from the `definePage()` of a file.
+   *
+   * @param filePath - file path of the page
+   * @param meta - static meta entries of `definePage()`
+   */
+  setDefinePageMeta(filePath: string, meta: CustomRouteBlock['meta']) {
+    this.value.setDefinePageMeta(filePath, meta)
   }
 
   /**
@@ -215,7 +263,23 @@ export class TreeNode {
     // https://stackoverflow.com/questions/77246375/why-localecompare-can-be-faster-than-collator-compare
     return (
       a.path.localeCompare(b.path, 'en') ||
+      // same path (e.g. sibling groups): the node with a page at that path
+      // goes first, so a layout without one does not shadow it
+      Number(b.hasPageAtOwnPath()) - Number(a.hasPageAtOwnPath()) ||
       a.value.rawSegment.localeCompare(b.value.rawSegment, 'en')
+    )
+  }
+
+  /**
+   * Whether a page renders at this node's full path: a matchable leaf, or a
+   * child at the same path that has one.
+   *
+   * @internal
+   */
+  hasPageAtOwnPath(): boolean {
+    if (!this.children.size) return this.isMatchable()
+    return Array.from(this.children.values()).some(
+      child => child.fullPath === this.fullPath && child.hasPageAtOwnPath()
     )
   }
 
@@ -243,9 +307,29 @@ export class TreeNode {
   protected deleteChild(child: TreeNode): void {
     this.children.delete(child.value.rawSegment)
     // recursively delete empty parents
-    if (!this.isRoot() && !this.isMatchable() && this.children.size === 0) {
+    if (!this.isRoot() && !this.hasComponents && this.children.size === 0) {
       this.delete()
     }
+  }
+
+  /**
+   * Creates a copy of this node under another parent, without its children.
+   * The parent is not modified. The copy shares the segment, components, and
+   * overrides of this node, and its path, params, and score include the new
+   * parent. Used to compute the paths of records copied under an alias.
+   *
+   * @param parent - new parent of the copy
+   *
+   * @internal
+   */
+  copyUnder(parent: TreeNode): TreeNode {
+    const copy = new TreeNode(this.options, '', parent)
+    copy.value = Object.assign(
+      Object.create(Object.getPrototypeOf(this.value)),
+      this.value,
+      { parent: parent.value }
+    )
+    return copy
   }
 
   /**
@@ -261,6 +345,37 @@ export class TreeNode {
   }
 
   /**
+   * Removes all the children and resets this node to its initial state. Use it on the root node, e.g. before a full
+   * rescan.
+   */
+  clear(): void {
+    this.children.clear()
+    this.value = createTreeNodeValue(
+      this.value.rawSegment,
+      this.parent?.value,
+      this.options.pathParser
+    )
+    this._needsDefinePageImport.clear()
+    this._parentViews.clear()
+  }
+
+  /**
+   * Removes a view from this node along with the metadata its file contributed.
+   * The node can survive if other views or children remain.
+   *
+   * @param viewName - name of the view to remove
+   */
+  protected removeView(viewName: string) {
+    const filePath = this.value.components.get(viewName)
+    this.value.components.delete(viewName)
+    this._parentViews.delete(viewName)
+    if (filePath != null) {
+      this.setDefinePageImport(filePath, false)
+      this.value.removeDefinePageMeta(filePath)
+    }
+  }
+
+  /**
    * Remove a route from the tree. The path shouldn't start with a `/` but it can be a nested one. e.g. `foo/bar`.
    * The `path` should be relative to the page folder.
    *
@@ -272,7 +387,7 @@ export class TreeNode {
 
     // nested/_parent.vue is stored in the nested/ node
     if (segment === '_parent' && !tail) {
-      this.value.components.delete(viewName)
+      this.removeView(viewName)
       return
     }
 
@@ -285,17 +400,14 @@ export class TreeNode {
 
     if (tail) {
       child.remove(tail)
-      // if the child doesn't create any route
-      if (child.children.size === 0 && child.value.components.size === 0) {
-        this.children.delete(segment)
-      }
     } else {
       // it can only be component because we only listen for removed files, not folders
-      child.value.components.delete(viewName)
-      // this is the file we wanted to remove
-      if (child.children.size === 0 && child.value.components.size === 0) {
-        this.children.delete(segment)
-      }
+      child.removeView(viewName)
+    }
+
+    // if the child doesn't create any route
+    if (child.children.size === 0 && !child.hasComponents) {
+      this.children.delete(segment)
     }
   }
 
@@ -321,6 +433,15 @@ export class TreeNode {
    */
   get alias(): string[] {
     return this.value.alias
+  }
+
+  /**
+   * Static `props` of each view, e.g. `{ default: true }`. Set with `props`
+   * in `definePage()`, in a `<route>` block, or in `extendRoute()`. A value
+   * set in `extendRoute()` applies to all the views.
+   */
+  get props(): Record<string, boolean> {
+    return this.value.viewProps
   }
 
   /**
@@ -350,24 +471,13 @@ export class TreeNode {
   }
 
   /**
-   * Returns the meta property as an object.
+   * Static `meta` of the route, from `<route>` blocks, `extendRoute()`, and
+   * the static values of `meta` in `definePage()`. Other `definePage()` meta
+   * values, e.g. imported variables, only exist at runtime.
    */
-  get metaAsObject(): Readonly<RouteMeta> {
-    return {
-      ...this.value.overrides.meta,
-    }
-  }
-
-  /**
-   * Returns the JSON string of the meta object of the node. If the meta was overridden, it returns the override. If
-   * there is no override, it returns an empty string.
-   */
-  get meta() {
-    const overrideMeta = this.metaAsObject
-
-    return Object.keys(overrideMeta).length > 0
-      ? JSON.stringify(overrideMeta, null, 2)
-      : ''
+  get meta(): Readonly<RouteMeta> {
+    // copy so mutations do not leak into the cached overrides
+    return { ...this.value.overrides.meta }
   }
 
   /**
@@ -409,6 +519,18 @@ export class TreeNode {
     }
 
     return params
+  }
+
+  /**
+   * Query parsers listed in `params.query.$parsers` by this node and its
+   * parents, from parent to child.
+   */
+  get queryParsers(): TreeQueryParser[] {
+    const parsers = [...this.value.queryParsers]
+    for (let node = this.parent; node; node = node.parent) {
+      parsers.unshift(...node.value.queryParsers)
+    }
+    return parsers
   }
 
   /**
@@ -474,7 +596,6 @@ export class TreeNode {
         // if the only part of the segment is an optional (can be repeatable) param
         isOptionalSegment
       ) {
-        // TODO: tweak if trailingSlash
         re += `(?:\\/${
           // we remove the ? at the end because we add it later
           segmentRe.slice(0, -1)
@@ -489,15 +610,29 @@ export class TreeNode {
       // Avoid adding a leading slash if the first segment
       // is an optional segment that already includes it
       (re.startsWith('(?:\\/') ? '' : '\\/') +
-      // TODO: trailingSlash
       re.replace(ESCAPED_TRAILING_SLASH_RE, '')
 
-    if (onlyOptionalParams && re.startsWith('(?:\\/')) {
-      // Match / when all params are absent. The matcher rejects other trailing slashes.
+    // a trailing splat already matches any trailing slash
+    const trailingSlash = !this.endsWithSplat && this.options.trailingSlash
+    if (trailingSlash === 'always') {
+      // the root path already ends with a slash
+      if (re !== '\\/') {
+        re =
+          onlyOptionalParams && !re.startsWith('(?:\\/')
+            ? // a single optional param: match / or /value/
+              `\\/(?:${re.slice(2, -1)}\\/)?`
+            : re + '\\/'
+      }
+    } else if (
+      trailingSlash === 'ignore' ||
+      (onlyOptionalParams && re.startsWith('(?:\\/'))
+    ) {
+      // with only optional params, match / when all params are absent. The
+      // matcher rejects other trailing slashes.
       re += '\\/?'
     }
 
-    return '/^' + re + '$/i'
+    return '/^' + re + (this.options.caseSensitive ? '$/' : '$/i')
   }
 
   /**
@@ -506,18 +641,31 @@ export class TreeNode {
   get score(): number[][] {
     // an empty segment is scored like a static one
     return this._pathSegments.map(subSegments =>
-      subSegments.length ? subSegmentsToScore(subSegments) : [300]
+      subSegments.length ? subSegmentsToScore(subSegments) : [Score.Static]
     )
   }
 
   /**
    * True if the last segment of the path is a splat (catch-all) param e.g.
-   * /some/thing/:path(.*). Useful to compute the trailing slash behavior of
+   * /some/thing/:path(.*). It includes parent segments, so an index child of a
+   * splat also ends with it. Useful to compute the trailing slash behavior of
    * the route.
    */
   get endsWithSplat(): boolean {
-    const lastSegment = this.value.pathSubSegments.at(-1)?.at(-1)
+    const lastSegment = this._pathSegments
+      // find the last non-empty segment
+      .findLast(subSegments => subSegments.length > 0)
+      // and check if it's a splat param
+      ?.at(-1)
     return !!lastSegment && isTreePathParam(lastSegment) && lastSegment.isSplat
+  }
+
+  /**
+   * Whether the node needs `MatcherPatternPathDynamic` instead of
+   * `MatcherPatternPathStatic`.
+   */
+  get isDynamicPath(): boolean {
+    return this.pathParams.length > 0
   }
 
   /**
@@ -534,7 +682,9 @@ export class TreeNode {
           : // param
             segment.isSplat
             ? 0
-            : 1
+            : segment.re
+              ? 2
+              : 1
       )
 
       if (subSegments.length > 1) {
@@ -554,7 +704,7 @@ export class TreeNode {
   isMatchable(): this is TreeNode & { name: string } {
     // a node is matchable if it has at least one component
     // and the name is not false
-    return this.value.components.size > 0 && this.name !== false
+    return this.hasComponents && this.name !== false
   }
 
   /**
@@ -562,10 +712,8 @@ export class TreeNode {
    *
    * @returns true if the node is the root node
    */
-  isRoot(): this is PrefixTree {
-    return (
-      !this.parent && this.value.fullPath === '/' && !this.value.components.size
-    )
+  isRoot(): boolean {
+    return !this.parent && this.value.fullPath === '/' && !this.hasComponents
   }
 
   /**
@@ -605,20 +753,68 @@ export class TreeNode {
 }
 
 /**
- * Creates a new prefix tree. This is meant to only be the root node. It has access to extra methods that only make
- * sense on the root node.
+ * Creates the root node of an empty route tree. The root node doesn't represent
+ * a route. Add paths with `root.insert(routePath, filePath)` or use
+ * {@link createRouteTree} to also track the inserted files.
+ *
+ * @param options - options shared by all nodes
+ *
+ * @example
+ * ```ts
+ * const root = createRootTreeNode(resolveOptions({ caseSensitive: true }))
+ * const node = root.insert('users/[id]', '/app/pages/users/[id].vue')
+ * node.fullPath // '/users/:id'
+ * ```
  */
-export class PrefixTree extends TreeNode {
-  map = new Map<string, TreeNode>()
+export function createRootTreeNode(options: ResolvedOptions): TreeNode {
+  return new TreeNode(options, '')
+}
+
+/**
+ * Options of {@link createRouteTree}.
+ */
+export interface CreateRouteTreeOptions extends Pick<
+  Options,
+  'getRouteName' | 'pathParser' | 'caseSensitive' | 'trailingSlash'
+> {}
+
+/**
+ * Route tree built from files that are already known, see {@link createRouteTree}. It owns the mapping between the
+ * inserted file paths and their nodes, which the structural {@link TreeNode} knows nothing about.
+ */
+export class RouteTree {
+  /**
+   * Root node of the tree. It doesn't represent a route.
+   */
+  readonly root: TreeNode
+
+  /**
+   * File paths inserted in the tree, mapped to the node that renders them.
+   *
+   * @internal
+   */
+  readonly files = new Map<string, TreeNode>()
 
   constructor(options: ResolvedOptions) {
-    super(options, '')
+    this.root = createRootTreeNode(options)
   }
 
-  override insert(path: string, filePath: string) {
-    const node = super.insert(path, filePath)
-    this.map.set(filePath, node)
+  /**
+   * Options shared by all the nodes of the tree.
+   */
+  get options() {
+    return this.root.options
+  }
 
+  /**
+   * Adds a path to the tree and tracks its file path.
+   *
+   * @param path - path segment to insert. **It shouldn't contain the file extension**
+   * @param filePath - file path, must be a file (not a folder)
+   */
+  insert(path: string, filePath: string): TreeNode {
+    const node = this.root.insert(path, filePath)
+    this.files.set(filePath, node)
     return node
   }
 
@@ -628,7 +824,7 @@ export class PrefixTree extends TreeNode {
    * @param filePath - file path of the tree node to get
    */
   getChild(filePath: string) {
-    return this.map.get(filePath)
+    return this.files.get(filePath)
   }
 
   /**
@@ -637,89 +833,151 @@ export class PrefixTree extends TreeNode {
    * @param filePath - file path of the tree node to remove
    */
   removeChild(filePath: string) {
-    if (this.map.has(filePath)) {
-      const node = this.map.get(filePath)!
+    if (this.files.has(filePath)) {
+      const node = this.files.get(filePath)!
       const components = node.value.components
       for (const [viewName, componentPath] of components) {
         if (componentPath === filePath) {
           components.delete(viewName)
+          node._parentViews.delete(viewName)
           break
         }
       }
 
       node.setDefinePageImport(filePath, false)
-      this.map.delete(filePath)
+      node.value.removeDefinePageMeta(filePath)
+      this.files.delete(filePath)
 
-      if (node.children.size === 0 && node.value.components.size === 0) {
+      if (node.children.size === 0 && !node.hasComponents) {
         node.delete()
-        for (const [key, mappedNode] of this.map) {
+        for (const [key, mappedNode] of this.files) {
           if (mappedNode === node) {
-            this.map.delete(key)
+            this.files.delete(key)
           }
         }
       }
     }
   }
+
+  /**
+   * Names of the params passed as props to the page file `filePath`. Empty
+   * unless the view of the file has `props: true`. Includes the params of the
+   * children of the route because they render inside the page.
+   *
+   * @param filePath - file path of the page
+   */
+  getPropParamNames(filePath: string): string[] {
+    const names = new Set<string>()
+    // extendRoute() can render the same file in other routes
+    for (const node of this.root.getChildrenDeep()) {
+      for (const [view, component] of node.value.components) {
+        if (component !== filePath || !node.props[view]) continue
+        for (const route of [node, ...node.getChildrenDeep()]) {
+          for (const param of route.params) {
+            names.add(param.paramName)
+          }
+        }
+      }
+    }
+    return Array.from(names)
+  }
+
+  /**
+   * Removes all the nodes, e.g. before a full rescan.
+   */
+  clear() {
+    this.root.clear()
+    this.files.clear()
+  }
+
+  get children() {
+    return this.root.children
+  }
+
+  getChildrenSorted() {
+    return this.root.getChildrenSorted()
+  }
+
+  getChildrenDeep() {
+    return this.root.getChildrenDeep()
+  }
+
+  getChildrenDeepSorted() {
+    return this.root.getChildrenDeepSorted()
+  }
+
+  *[Symbol.iterator](): Generator<TreeNode, void, unknown> {
+    yield* this.root
+  }
 }
 
 /**
- * Conflict between files that create the same route. This can happen for a
- * variety of reasons depending on user's config. One example is
- * `nested/_parent.vue` + `nested.vue`: only `nested/_parent.vue` is valid.
+ * Creates an empty route tree, for a framework that scans and watches the page
+ * files itself. Add files with `insert(routePath, filePath)`, where
+ * `routePath` is relative to the pages folder without the extension, and remove
+ * them with `removeChild(filePath)`. Read the nodes to generate routes or
+ * matchers, e.g. with {@link compileTreeNodeMatcher}.
+ *
+ * @param options - options of the tree
+ *
+ * @example
+ * ```ts
+ * const tree = createRouteTree({ caseSensitive: true })
+ * const node = tree.insert('users/[id]', '/app/pages/users/[id].vue')
+ * node.fullPath // '/users/:id'
+ * ```
+ */
+export function createRouteTree(
+  options: CreateRouteTreeOptions = {}
+): RouteTree {
+  return new RouteTree(resolveOptions(options))
+}
+
+/**
+ * Files of a route node that no view uses because another file replaced them.
  *
  * @internal
  */
-export interface DuplicatedRouteConflict {
-  node: TreeNode
-  filePath: string
+export interface ReplacedRouteFiles {
+  /**
+   * URL of the route.
+   */
+  fullPath: string
+  /**
+   * Files used by the views of the route.
+   */
+  used: string[]
+  /**
+   * Files that another file replaced in the same view (e.g. `nested.vue`
+   * replaced by `nested/_parent.vue`). They are never used.
+   */
+  replaced: string[]
 }
 
 /**
- * Returns a list of tree nodes that create the same route, the last one in the
- * list is the one that takes precedence. This is used to warn about duplicated
- * routes.
+ * Returns the routes with files that are never used because another file
+ * replaced them in the same view.
  *
- * @param tree - prefix tree to scan
+ * @param tree - route tree to scan
  */
-export function collectDuplicatedRouteNodes(
-  tree: PrefixTree
-): DuplicatedRouteConflict[][] {
-  const seen = new Map<string, DuplicatedRouteConflict[]>()
-  // find which nodes take precedence to reorder the list
-  const treeNodes = new Set<TreeNode>(...tree)
-
-  // by reading through the map, we get every node that was added to the tree
-  for (const [filePath, node] of tree.map) {
-    const key = `${node.fullPath}::${node.toString()}`
-    let nodes = seen.get(key)
-    if (!nodes) {
-      nodes = []
-      seen.set(key, nodes)
-    }
-    nodes.push({ filePath, node })
+export function collectReplacedFiles(tree: RouteTree): ReplacedRouteFiles[] {
+  const filesByNode = new Map<TreeNode, string[]>()
+  for (const [filePath, node] of tree.files) {
+    filesByNode.set(node, [...(filesByNode.get(node) || []), filePath])
   }
 
-  const dups = Array.from(seen.values())
-    // All entries in a group reference the same TreeNode instance, so
-    // comparing the number of files to components.size tells us if any
-    // file was overwritten (e.g. index.vue vs index@default.vue both
-    // targeting the "default" view). Different named views on the same
-    // node (e.g. index.vue + index@header.vue) are not conflicts.
-    .filter(nodes => nodes.length > nodes[0].node.value.components.size)
-    .map(nodes =>
-      nodes.toSorted(({ node: a }, { node: b }) => {
-        // put the one that takes precedence at the end of the list
-        if (treeNodes.has(a) && !treeNodes.has(b)) {
-          return -1
-        } else if (!treeNodes.has(a) && treeNodes.has(b)) {
-          return 1
-        } else {
-          return 0
-        }
-      })
-    )
-
-  return dups
+  const result: ReplacedRouteFiles[] = []
+  // walk the tree because routes deleted by extendRoute() stay in `tree.files`
+  for (const node of tree.getChildrenDeepSorted()) {
+    const files = filesByNode.get(node)
+    if (!files) continue
+    const used = [...node.value.components.values()]
+    const replaced = files.filter(file => !used.includes(file))
+    if (replaced.length) {
+      result.push({ fullPath: node.fullPath, used, replaced })
+    }
+  }
+  return result
 }
 
 /**
@@ -737,8 +995,9 @@ function splitFilePath(filePath: string) {
   let viewName = 'default'
 
   const namedSeparatorPos = segment.indexOf('@')
+  const explicitView = namedSeparatorPos > 0
 
-  if (namedSeparatorPos > 0) {
+  if (explicitView) {
     viewName = segment.slice(namedSeparatorPos + 1)
     segment = segment.slice(0, namedSeparatorPos)
   }
@@ -747,5 +1006,6 @@ function splitFilePath(filePath: string) {
     segment,
     tail,
     viewName,
+    explicitView,
   }
 }

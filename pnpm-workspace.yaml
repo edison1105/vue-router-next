@@ -2,22 +2,15 @@ packages:
   - 'packages/*'
 
 shamefullyHoist: true
+virtualStoreType: global
 
 overrides:
-  '@babel/generator': '^8.1.0'
-  '@babel/types': '^8.1.0'
-  '@types/node': '^26.6.6'
-  '@vue/compiler-sfc': '^3.6.0-rc.16'
-  '@vue/runtime-dom': '^3.6.0-rc.16'
-  '@vue/server-renderer': '^3.6.0-rc.16'
-  'vite': '^8.3.7'
-  'vue': '^3.6.0-rc.16'
-
-peerDependencyRules:
-  ignoreMissing:
-    - react
-    - react-dom
-    - '@types/react'
+  '@types/node': '^26.6.11'
+  '@vue/compiler-sfc': '^3.6.0-rc.21'
+  '@vue/runtime-dom': '^3.6.0-rc.21'
+  '@vue/server-renderer': '^3.6.0-rc.21'
+  'vite': '^8.4.1'
+  'vue': '^3.6.0-rc.21'
 
 allowBuilds:
   chromedriver: true
@@ -25,3 +18,30 @@ allowBuilds:
   geckodriver: true
   simple-git-hooks: true
   '@nightwatch/nightwatch-inspector': false
+
+permissions:
+  nostics:
+    skills: [nostics]
+  tsdown:
+    skills: false
+
+skills:
+  dirs:
+    - .agents/skills
+    - .claude/skills
+    - .github/skills
+
+minimumReleaseAgeExclude:
+  - '@pinia/colada@2.0.2'
+  - '@vue/compiler-core@3.6.0-rc.21'
+  - '@vue/compiler-dom@3.6.0-rc.21'
+  - '@vue/compiler-sfc@3.6.0-rc.21'
+  - '@vue/compiler-ssr@3.6.0-rc.21'
+  - '@vue/compiler-vapor@3.6.0-rc.21'
+  - '@vue/reactivity@3.6.0-rc.21'
+  - '@vue/runtime-core@3.6.0-rc.21'
+  - '@vue/runtime-dom@3.6.0-rc.21'
+  - '@vue/runtime-vapor@3.6.0-rc.21'
+  - '@vue/server-renderer@3.6.0-rc.21'
+  - '@vue/shared@3.6.0-rc.21'
+  - vue@3.6.0-rc.21

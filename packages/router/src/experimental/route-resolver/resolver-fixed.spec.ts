@@ -230,6 +230,23 @@ describe('fixed resolver', () => {
         })
       })
 
+      // TODO: Without a parser, the generated type is `string[]` but `?q&q=a`
+      // gives `[null, 'a']`. Not fixed yet: `?q` may become `''` (like `?q=`)
+      // instead of `null`, which would remove the mismatch.
+      it.todo('resolves ?q without a value as an empty string in arrays', () => {
+        const resolver = createFixedResolver([
+          {
+            name: 'any-path',
+            path: ANY_PATH_PATTERN_MATCHER,
+            query: [new MatcherPatternQueryParam('q', 'q', 'array')],
+          },
+        ])
+
+        expect(resolver.resolve('/foo?q&q=a')).toMatchObject({
+          params: { q: ['', 'a'] },
+        })
+      })
+
       it('resolves string locations with hash', () => {
         const resolver = createFixedResolver([
           {
@@ -481,7 +498,7 @@ describe('fixed resolver', () => {
         })
       })
 
-      describe('removes a query param set to undefined', () => {
+      describe('removes a query param set to nullish', () => {
         const resolver = createFixedResolver([
           {
             name: 'list',
@@ -516,6 +533,15 @@ describe('fixed resolver', () => {
           ).toMatchObject({
             fullPath: '/?page=5&other=x#h',
             params: { page: 5, q: undefined },
+          })
+        })
+
+        it('with null', () => {
+          expect(
+            resolver.resolve({ params: { page: null, q: null } }, current)
+          ).toMatchObject({
+            fullPath: '/?other=x#h',
+            params: { page: 1, q: undefined },
           })
         })
 
@@ -657,6 +683,22 @@ describe('fixed resolver', () => {
           path: '/users/posva/admin',
           params: { id: 'posva', other: 'admin' },
         })
+      })
+
+      it('ignores the path when a name is given', () => {
+        const resolver = createFixedResolver([
+          { name: 'user-edit', path: USERS_ID_OTHER_PATH_MATCHER },
+        ])
+
+        const location = {
+          name: 'user-edit',
+          path: '/other',
+          params: { id: 'posva', other: 'admin' },
+        }
+        expect(
+          // @ts-expect-error: name and path together are not typed
+          resolver.resolve(location)
+        ).toMatchObject({ name: 'user-edit', path: '/users/posva/admin' })
       })
 
       it('throws if named route does not exist', () => {
@@ -1701,6 +1743,18 @@ describe('fixed resolver', () => {
       )
       expect('VUE_ROUTER_R0126').toHaveBeenWarnedTimes(1)
       expect('VUE_ROUTER_R0125').toHaveBeenWarnedTimes(1)
+    })
+  })
+
+  describe('hash', () => {
+    mockWarn()
+
+    it('warns when a hash does not start with "#"', () => {
+      const resolver = createFixedResolver([
+        { name: 'home', path: new MatcherPatternPathStatic('/') },
+      ])
+      resolver.resolve({ name: 'home', params: {}, hash: 'top' })
+      expect('VUE_ROUTER_R0007').toHaveBeenWarned()
     })
   })
 })

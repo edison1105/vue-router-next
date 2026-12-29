@@ -17,9 +17,13 @@ import {
   expect,
   it,
   vi,
+  type Mock,
 } from 'vitest'
 import { createRouter } from '../../router'
 import { createMemoryHistory } from '../../history/memory'
+import { experimental_createRouter, normalizeRouteRecord } from '../router'
+import { createFixedResolver } from '../route-resolver/resolver-fixed'
+import { parseClassicPath } from '../route-resolver/matchers/matcher-pattern-path-classic'
 import type { DataLoaderPluginOptions } from './entries/index'
 import {
   ABORT_CONTROLLER_KEY,
@@ -27,6 +31,7 @@ import {
   setCurrentContext,
   DataLoaderPlugin,
   NavigationResult,
+  reroute,
   useIsDataLoading,
 } from './entries/index'
 import { mockPromise } from '../../tests/utils'
@@ -441,6 +446,86 @@ describe('navigation-guard', () => {
       expect(signal.aborted).toBe(true)
       expect(signal.reason).toBe(reason)
     })
+
+    it('aborts the signal if a loader redirects to the current location', async () => {
+      setupApp({ isSSR: false })
+      const router = getRouter()
+      let signal: AbortSignal | undefined
+      const lazy = defineBasicLoader(
+        async (_to, ctx) => {
+          signal = ctx.signal
+          return new Promise(() => {})
+        },
+        { lazy: true }
+      )
+      router.addRoute({
+        path: '/fetch',
+        component,
+        meta: {
+          loaders: [defineBasicLoader(async () => reroute('/')), lazy],
+        },
+      })
+
+      await router.push('/')
+      await router.push('/fetch')
+
+      expect(router.currentRoute.value.path).toBe('/')
+      expect(signal?.aborted).toBe(true)
+    })
+
+    it('does not leak a redirect to lazy loaders rejecting on abort', async () => {
+      setupApp({ isSSR: false })
+      const router = getRouter()
+      const onUnhandled = vi.fn()
+      process.on('unhandledRejection', onUnhandled)
+      // like fetch(url, { signal })
+      const lazy = defineBasicLoader(
+        (_to, { signal }) =>
+          new Promise((_, reject) =>
+            signal!.addEventListener('abort', () => reject(signal!.reason))
+          ),
+        { lazy: true }
+      )
+      router.addRoute({
+        path: '/fetch',
+        component,
+        meta: {
+          loaders: [defineBasicLoader(async () => reroute('/#ok')), lazy],
+        },
+      })
+
+      await router.push('/fetch')
+      await vi.advanceTimersByTimeAsync(0)
+      process.off('unhandledRejection', onUnhandled)
+
+      expect(router.currentRoute.value.fullPath).toBe('/#ok')
+      expect(onUnhandled).not.toHaveBeenCalled()
+    })
+
+    it('aborts the signal if a loader rejects without a reason', async () => {
+      setupApp({ isSSR: false })
+      const router = getRouter()
+      let signal: AbortSignal | undefined
+      const lazy = defineBasicLoader(
+        async (_to, ctx) => {
+          signal = ctx.signal
+          return new Promise(() => {})
+        },
+        { lazy: true }
+      )
+      router.addRoute({
+        path: '/fetch',
+        component,
+        meta: {
+          loaders: [defineBasicLoader(() => Promise.reject()), lazy],
+        },
+      })
+
+      await router.push('/fetch').catch(() => {})
+
+      expect(router.currentRoute.value.path).not.toBe('/fetch')
+      expect(signal?.aborted).toBe(true)
+    })
   })
 
   it('redirects when a NavigationResult is thrown (via reroute)', async () => {
@@ -599,5 +684,82 @@ describe('navigation-guard', () => {
       // the navigation was not aborted
       expect(router.currentRoute.value.fullPath).toBe('/')
     })
+  })
+
+  describe('aliases of lazy pages', () => {
+    const component = defineComponent({ render: () => null })
+
+    async function expectLoaderOnEachVisit(
+      router: Pick<Router, 'push'>,
+      spy: Mock,
+      paths: string[]
+    ) {
+      for (const [i, path] of paths.entries()) {
+        await router.push(path)
+        expect(spy).toHaveBeenCalledTimes(i + 1)
+        await router.push('/')
+      }
+    }
+
+    it.each([
+      ['original first', ['/users', '/people']],
+      ['alias first', ['/people', '/users']],
+    ])('runs the loaders on every path, %s', async (_title, paths) => {
+      const { spy, loader } = mockedLoader()
+      spy.mockResolvedValue('data')
+      // same shape as the generated records
+      const users = normalizeRouteRecord({
+        name: 'users',
+        path: parseClassicPath('/users'),
+        components: {
+          default: async () => ({ default: component, useUsers: loader }),
+        },
+      })
+      const people = normalizeRouteRecord({
+        ...users,
+        path: parseClassicPath('/people'),
+        aliasOf: users,
+      })
+      const home = normalizeRouteRecord({
+        name: 'home',
+        path: parseClassicPath('/'),
+        components: { default: component },
+      })
+      const router = experimental_createRouter({
+        history: createMemoryHistory(),
+        resolver: createFixedResolver([home, users, people]),
+      })
+      globalApp = createApp({ render: () => null })
+      globalApp.use(DataLoaderPlugin, {
+        router: router as unknown as Router,
+        isSSR: false,
+      })
+      globalApp.use(router)
+
+      await expectLoaderOnEachVisit(router, spy, paths)
+    })
+
+    it.each([
+      ['original first', ['/users', '/people']],
+      ['alias first', ['/people', '/users']],
+      ['named views in an aliased parent', ['/users/list', '/people/list']],
+    ])(
+      'runs the loaders on every path with createRouter(), %s',
+      async (_title, paths) => {
+        setupApp({ isSSR: false })
+        const router = getRouter()
+        const { spy, loader } = mockedLoader()
+        spy.mockResolvedValue('data')
+        const page = async () => ({ default: component, useUsers: loader })
+        router.addRoute({ path: '/users', alias: '/people', component: page })
+        router.addRoute({
+          path: '/users',
+          alias: '/people',
+          children: [{ path: 'list', components: { default: page } }],
+        })
+
+        await expectLoaderOnEachVisit(router, spy, paths)
+      }
+    )
   })
 })

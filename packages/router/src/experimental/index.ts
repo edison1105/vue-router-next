@@ -13,10 +13,24 @@ export type {
   EXPERIMENTAL_RouteRecord_Matchable,
   EXPERIMENTAL_RouteRecordNormalized_Matchable,
 } from './router'
+export type {
+  EXPERIMENTAL_RouteLocationNormalized,
+  EXPERIMENTAL_RouteLocationNormalizedGeneric,
+  EXPERIMENTAL_RouteLocationNormalizedTyped,
+  EXPERIMENTAL_RouteLocationResolved,
+  EXPERIMENTAL_RouteLocationResolvedGeneric,
+  EXPERIMENTAL_RouteLocationResolvedTyped,
+  EXPERIMENTAL_NavigationGuard,
+  EXPERIMENTAL_NavigationHookAfter,
+  EXPERIMENTAL_ErrorListener,
+  EXPERIMENTAL_RouteRecordRedirectOption,
+} from './route-location'
 
 export {
   ScrollRestoration,
   useScrollRestoration,
+  type ScrollRestorationContext,
+  type ScrollRestorationHistoryEntry,
   type ScrollRestorationPluginOptions,
   type ScrollRestorationPosition,
   type ScrollRestorationSessionEntry,
@@ -26,19 +40,35 @@ export {
   SCROLL_RESTORATION_SETUP_LISTENERS_DEFAULT,
 } from './scroll-restoration'
 
+export { createNavigationHistory } from '../history/navigation'
+
 export { RouterLink, useLink } from './RouterLink'
 export type {
   _RouterLinkI,
+  LinkClass,
+  LinkActiveState,
   RouterLinkProps,
   RouterLinkSlotScope,
   UseLinkOptions,
   UseLinkReturn,
 } from './RouterLink'
 
+export { RouterView } from './RouterView'
+export type { RouterViewProps } from './RouterView'
+
 export { onRouteRendered } from './on-route-rendered'
 export type { OnRouteRenderedCallback } from './on-route-rendered'
 
 export { createFixedResolver } from './route-resolver/resolver-fixed'
+export {
+  createDynamicResolver,
+  type EXPERIMENTAL_ResolverDynamic,
+  type EXPERIMENTAL_ResolverDynamicRecordRaw,
+} from './route-resolver/resolver-dynamic'
+export {
+  parseClassicPath,
+  type ClassicPathOptions,
+} from './route-resolver/matchers/matcher-pattern-path-classic'
 export {
   MatcherPatternPathStatic,
   MatcherPatternPathDynamic,
@@ -69,6 +99,9 @@ export {
   defineParamParser,
   defineHashParamParser,
   defineParamParserRaw,
+  defineQueryParser,
+  type QueryParser,
+  type QueryParserOptions,
 } from './route-resolver/matchers/param-parsers'
 
 export { miss } from './route-resolver/matchers/errors'
@@ -84,6 +117,8 @@ export {
   type DefinePageHashParamOptions,
   type DefinePagePathParamOptions,
   type DefinePageQueryParamOptions,
+  type DefinePageQueryParams,
+  type QueryParserName,
 } from './runtime'
 
 // Data loaders exports
@@ -107,6 +142,7 @@ export {
   getCurrentContext,
   setCurrentContext,
   withLoaderContext,
+  type LoaderContext,
   trackRoute,
   toLazyValue,
   // Types config
@@ -150,6 +186,8 @@ export {
 export {
   normalizeParamParser as _normalizeParamParser,
   type ExtractParamParserType as _ExtractParamParserType,
+  type ExtractQueryParserParams as _ExtractQueryParserParams,
+  type ExtractQueryParserParamsRaw as _ExtractQueryParserParamsRaw,
 } from './route-resolver/matchers/param-parsers'
 export { MatchMiss as _MatchMiss } from './route-resolver/matchers/errors'
 export {
@@ -157,6 +195,7 @@ export {
   mergeRouteRecordViews as _mergeRouteRecordViews,
   type ParamParsers as _ParamParsers,
   type ParamParsers_Native as _ParamParsers_Native,
+  type QueryParsers as _QueryParsers,
   type DefinePageHashParamOptionsAny as _DefinePageHashParamOptionsAny,
   type DefinePageQueryParamOptionsAny as _DefinePageQueryParamOptionsAny,
   type PathParamNamesForFilePath as _PathParamNamesForFilePath,
@@ -172,6 +211,17 @@ export {
   parseEncodedURL as _parseEncodedURL,
   experimental_stringifyURL as _stringifyURL,
 } from './location'
+export { getLinkActiveState as _getLinkActiveState } from './RouterLink'
+export {
+  experimental_parseQuery as _parseQuery,
+  experimental_normalizeQuery as _normalizeQuery,
+  type LocationQuery as _LocationQuery,
+  type LocationQueryRaw as _LocationQueryRaw,
+  type LocationQueryValue as _LocationQueryValue,
+  type LocationQueryValueRaw as _LocationQueryValueRaw,
+} from './query'
+// the classic stringifyQuery already handles experimental queries
+export { stringifyQuery as _stringifyQuery } from '../query'
 export {
   encodePath as _encodePath,
   encodeParam as _encodeParam,

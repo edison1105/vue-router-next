@@ -32,11 +32,11 @@ interface StateEntry extends HistoryState {
 /**
  * Creates a normalized history location from a window.location object
  * @param base - The base path
- * @param location - The window.location object
+ * @param location - The window.location object or a URL
  */
-function createCurrentLocation(
+export function createCurrentLocation(
   base: string,
-  location: Location
+  location: Pick<Location, 'pathname' | 'search' | 'hash'>
 ): HistoryLocation {
   const { pathname, search, hash } = location
   // allows hash bases like #, /#, #/, #!, #!/, /#!/, or even /folder#end
@@ -87,6 +87,12 @@ function useHistoryListeners(
       }
       delta = fromState ? state.position - fromState.position : 0
     } else {
+      // a new entry made by the browser, e.g. by a native hash link
+      historyState.value = assign({}, fromState, {
+        back: from,
+        forward: null,
+        position: fromState.position + 1,
+      })
       replace(to)
     }
 

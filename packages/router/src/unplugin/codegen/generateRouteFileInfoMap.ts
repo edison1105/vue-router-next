@@ -1,9 +1,9 @@
 import { relative } from 'pathe'
-import type { PrefixTree, TreeNode } from '../core/tree'
+import type { TreeNode } from '../core/tree'
 import { formatMultilineUnion, toStringLiteral } from '../utils'
 
 export function generateRouteFileInfoMap(
-  node: PrefixTree,
+  node: TreeNode,
   {
     root,
   }: {
@@ -95,9 +95,9 @@ function generateRouteFileInfoLines(
     node,
     ...(deepChildren ?? []),
   ]
-    // unnamed routes and routes that don't correspond to certain components cannot be accessed in types
+    // only routes with a component and a name: `''` is no name, like `false`
     .reduce<string[]>((acc, node) => {
-      if (node.isNamed() && node.value.components.size > 0) {
+      if (node.hasComponents && node.isNamed()) {
         acc.push(node.name)
       }
       return acc

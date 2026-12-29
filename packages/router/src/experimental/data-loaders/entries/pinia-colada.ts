@@ -2,14 +2,12 @@ export { defineColadaLoader } from '../defineColadaLoader'
 export type {
   DataLoaderColadaEntry,
   DataColadaLoaderContext,
-  _DefineDataColadaLoaderOptions_Common,
+  DefineColadaLoaderQueryOptions,
   DefineDataColadaLoaderOptions_LaxData,
   DefineDataColadaLoaderOptions_DefinedData,
   UseDataLoaderColadaResult,
   UseDataLoaderColada_LaxData,
   UseDataLoaderColada_DefinedData,
-  // deprecated
-  DefineDataColadaLoaderOptions,
 } from '../defineColadaLoader'
 
 // export type {
@@ -22,5 +20,4 @@ export type {
 //   DefineLoaderFn,
 //   _DataMaybeLazy,
 //   DefineDataLoader,
-//   DefineDataLoaderCommit,
 // } from '../createDataLoader'

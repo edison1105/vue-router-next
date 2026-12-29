@@ -9,10 +9,10 @@ import {
   type TreeParam,
   type TreePathParam,
 } from '../core/treeNodeValue'
-import type { ParamParsersMap } from './generateParamParsers'
+import type { ParamParserRegistry } from './generateParamParsers'
 import { diagnostics } from '../diagnostics'
 import { toStringLiteral } from '../utils'
-import { babelParse } from '@vue-macros/common'
+import { parseCode } from '../core/ast'
 
 const NON_NULL_EXPRESSIONS = new Set<Expression['type']>([
   'StringLiteral',
@@ -26,12 +26,11 @@ const NON_NULL_EXPRESSIONS = new Set<Expression['type']>([
 ])
 
 /**
- * `definePage()` constrains hash defaults to `T | null` or a factory of it,
- * so only a possible `null` widens the type. Unknown values, like page-local
- * bindings, are assumed to be nullable.
+ * Checks if a param default (a value or a factory) can be `null`. Unknown
+ * values, like page-local bindings, are assumed to be nullable.
  */
-function mayHashDefaultBeNull(defaultValue: string): boolean {
-  const statement = babelParse(`(\n${defaultValue}\n)`, 'ts').body[0]
+function mayDefaultBeNull(defaultValue: string): boolean {
+  const statement = parseCode(`(\n${defaultValue}\n)`, 'ts').body[0]
   if (statement?.type !== 'ExpressionStatement') return true
   let expression = statement.expression
   if (
@@ -138,7 +137,7 @@ export function EXPERIMENTAL_generateRouteParams(
   nodeParams: TreeParam[],
   types: Array<string | null>,
   isLoose: boolean,
-  paramParsersMap?: ParamParsersMap
+  paramParsersMap?: ParamParserRegistry
 ) {
   return nodeParams.length > 0
     ? `{ ${nodeParams
@@ -155,7 +154,7 @@ export function EXPERIMENTAL_generateRouteParams(
             ) {
               type = `Exclude<${type}, undefined>`
             }
-            if (hasDefault && mayHashDefaultBeNull(param.defaultValue!)) {
+            if (hasDefault && mayDefaultBeNull(param.defaultValue!)) {
               type += ' | null'
             }
             if (isLoose ? isOptional : !hasDefault && !param.required) {
@@ -170,7 +169,7 @@ export function EXPERIMENTAL_generateRouteParams(
           const type = types[i]
           // if the param has a parser and is defined with defineParamParserRaw
           const isRawParser = !!(
-            param.parser && paramParsersMap?.get(param.parser)?.isRaw
+            param.parser && paramParsersMap?.get(param.parser)?.kind === 'raw'
           )
 
           let extractedType: string
@@ -180,26 +179,45 @@ export function EXPERIMENTAL_generateRouteParams(
               ? `${type} /* raw param parser */`
               : isRepeatable
                 ? `Extract<${type}, unknown[]>`
-                : `Exclude<${type}, unknown[] | null>`
+                : !isTreePathParam(param) &&
+                    !param.required &&
+                    !hasTreeParamDefault(param)
+                  ? `Exclude<${type}, unknown[]>`
+                  : `Exclude<${type}, unknown[] | null>`
           } else {
             extractedType = `${type ?? 'string'}${isRepeatable ? '[]' : ''}`
           }
 
           if (isTreePathParam(param)) {
-            // Raw parsers are skipped since TParam is used as-is.
-            if (isOptional && !isRepeatable && !isRawParser) {
+            // raw parsers keep TParam in route.params, null removes on push
+            if (isOptional && (isRawParser ? isLoose : !isRepeatable)) {
               extractedType += ' | null'
             }
-            return `${paramName}: ${extractedType}`
+            // omitted keys are fine, `undefined` values warn R0122
+            return `${paramName}${isLoose && isOptional ? '?' : ''}: ${extractedType}`
           }
 
-          // Raw parsers always receive the array form at runtime, so they
-          // never leave route.params undefined. Pushing still accepts it under
-          // `exactOptionalPropertyTypes`. Pushing `undefined` removes the key.
+          // A nullish result uses the default or misses if required.
+          if (isRawParser && (param.required || hasTreeParamDefault(param))) {
+            const excluded =
+              hasTreeParamDefault(param) &&
+              mayDefaultBeNull(param.defaultValue!)
+                ? 'undefined'
+                : 'null | undefined'
+            extractedType = `Exclude<${type}, ${excluded}> /* raw param parser */`
+          }
+
+          // Array params (raw parsers are always arrays at runtime) fall back
+          // to `get([])`, so they never leave route.params undefined. Pushing
+          // still accepts it under `exactOptionalPropertyTypes`. Pushing
+          // `undefined` removes the key.
           if (
             isLoose
               ? isOptional
-              : !param.required && !hasTreeParamDefault(param) && !isRawParser
+              : !param.required &&
+                !hasTreeParamDefault(param) &&
+                !isRawParser &&
+                !isRepeatable
           ) {
             extractedType += ' | undefined'
           }

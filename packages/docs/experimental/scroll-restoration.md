@@ -35,7 +35,7 @@ app.use(ScrollRestoration, {
   capture: SCROLL_RESTORATION_CAPTURE_DEFAULT,
   restore: SCROLL_RESTORATION_RESTORE_DEFAULT,
   // optional, these are the default values
-  // key: to => to.path + to.hash,
+  // key: (to, entry) => entry.key + to.path + to.hash,
   // storageKeyPrefix: 'vue:scroll:',
 })
 app.use(router)
@@ -45,36 +45,104 @@ app.mount('#app')
 
 The plugin saves positions in `sessionStorage`, with keys that start with `storageKeyPrefix`. Saved positions stay after a page reload in the same tab.
 
+By default, each history entry has its own saved position, like in browsers. Back, Forward, and reload restore the position of the entry. A link creates a new entry, so it starts at the top or at the hash, even if the page was visited before.
+
 The default `capture` and `restore` functions do these steps:
 
 - Save the window scroll position when you leave a page
-- If a position is saved, restore it
+- If a position is saved for the key, restore it
 - Else, scroll to the element with the id in the hash, if it exists
-- Else, scroll to the top of the page
+- Else, scroll to the top of the page. On the first displayed route, keep the current position instead: the document loads at the top, and the user can scroll before the app is mounted
+
+Like native navigations, the scroll to the hash target follows the CSS `scroll-behavior`, `scroll-margin`, and `scroll-padding` properties. The other scrolls are instant, unless the saved position has a `behavior`. Smooth scrolling then only applies to hash links. For other cases, write a [custom restore](#Custom-restore):
+
+```css
+html {
+  scroll-behavior: smooth;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+```
+
+When a `<RouterLink>` goes to the current location and it has a hash (e.g. a click on `#comments` while already at `#comments`), the restore ignores the saved position and scrolls to the hash again.
 
 The plugin alone does not capture or restore positions. At least one component must call [`useScrollRestoration()`](#useScrollRestoration).
 
-Note that the `key` determines which pages share a saved position. By default, going from `/search?q=shoes` to `/search?q=shoes&p=2` will not scroll to the top, because both pages share the same key: `/search` and therefore reuse the saved position. You can change this in the search page only. The other pages keep the default behavior:
+Note that the `key` determines which pages share a saved position. By default, going from `/search?q=shoes` to `/search?q=shoes&p=2` with a link scrolls to the top, because the link creates a new history entry. To keep the position when only the query changes, use a key without the history entry in the search page only. The other pages keep the default behavior:
 
 ```ts [pages/Search.vue]
 import { useScrollRestoration } from 'vue-router/experimental'
 
 useScrollRestoration({
-  key: to => to.path + `?p=${to.query.p ?? ''}` + to.hash,
+  key: to => to.path + to.hash,
 })
 ```
 
 Installing the plugin sets `history.scrollRestoration` to `manual`. Setting it to `auto` can conflict with scroll restoration, especially for anchor links. Set it back to `auto` if this is not an issue for you. When it is not `manual`, the default `capture` function saves nothing and lets the browser restore the scroll.
 
-## `useScrollRestoration()` {#useScrollRestoration}
+## `useScrollRestoration()` %{#useScrollRestoration}%
 
 `useScrollRestoration()` uses `onRouteRendered()` to restore the scroll after each navigation. Call it in a component inside a `<RouterView>`, like a layout or a page component. The restore then runs when the closest `<RouterView>` shows the new route: after the page mounts or updates, after `<Suspense>` resolves, and after an out-in `<Transition>` enters.
 
 Do not call it in your root `App.vue` or in other components outside of a `<RouterView>`. There, `onRouteRendered()` runs in `router.afterEach()`, before the new route renders, so the restore runs on the old page.
 
-A layout component lets you call it once for all of its child pages. A page can call it again to use different options, for example `manual: true` to wait for an animation. When a page call and a layout call use the same key, the page call replaces the layout call: only the page captures and restores the position.
+Outside of a `<RouterView>`, `onRouteRendered()` is also not called for the initial navigation if you mount the app after `router.isReady()`, so the scroll is not restored after a page reload. If such a component must restore its position, for example a sidebar with its own scroll container, call the returned `scroll()` once it is mounted:
 
-## Migrating from `scrollBehavior` {#migrating-from-scrollbehavior}
+```vue [components/AppSidebar.vue]
+<script setup lang="ts">
+import { onMounted, useTemplateRef } from 'vue'
+import { useScrollRestoration } from 'vue-router/experimental'
+
+const sidebar = useTemplateRef('sidebar')
+const { scroll } = useScrollRestoration({
+  key: 'sidebar',
+  capture: () => ({ sidebar: { top: sidebar.value?.scrollTop } }),
+  restore: saved => {
+    sidebar.value?.scrollTo({ top: saved?.sidebar?.top ?? 0 })
+  },
+})
+
+// the initial navigation finished before this component was created
+onMounted(scroll)
+</script>
+
+<template>
+  <nav ref="sidebar">...</nav>
+</template>
+```
+
+A component outside of a `<RouterView>` that scrolls with the page cannot know when the new page is rendered. For example, a Nuxt layout is outside of `<NuxtPage>`. Set `manual: true` and call `scroll()` from a hook of your framework that runs after the page renders:
+
+```vue [layouts/dashboard.vue]
+<script setup lang="ts">
+import { onScopeDispose, useTemplateRef } from 'vue'
+import { useScrollRestoration } from 'vue-router/experimental'
+
+const panel = useTemplateRef('panel')
+const { scroll } = useScrollRestoration({
+  manual: true,
+  capture: () => ({ default: { top: panel.value?.scrollTop } }),
+  restore: saved => {
+    panel.value?.scrollTo({ top: saved?.default?.top ?? 0 })
+  },
+})
+
+// runs once the page is rendered, also after a reload
+onScopeDispose(useNuxtApp().hook('page:loading:end', scroll))
+</script>
+
+<template>
+  <div ref="panel" class="panel"><slot /></div>
+</template>
+```
+
+A layout lets you call it once for all of its pages. A page component can call it again to use different options, for example `manual: true` to wait for an animation. When the page component and the layout use the same key, the call of the page component replaces the layout call: only the page component captures and restores the position.
+
+## Migrating from `scrollBehavior` %{#migrating-from-scrollbehavior}%
 
 1. Remove `scrollBehavior` from the router options.
 2. Install `ScrollRestoration` before the router, as shown in [Setup](#Setup).
@@ -150,10 +218,10 @@ useScrollRestoration({
     default: { top: window.scrollY },
     sidebar: { top: sidebar.value?.scrollTop },
   }),
-  restore: entry => {
-    // scroll to top if no entry is found (new visit)
-    window.scrollTo({ top: entry?.default?.top ?? 0 })
-    sidebar.value!.scrollTop = entry?.sidebar?.top ?? 0
+  restore: saved => {
+    // scroll to top if nothing is saved (new visit)
+    window.scrollTo({ top: saved?.default?.top ?? 0 })
+    sidebar.value!.scrollTop = saved?.sidebar?.top ?? 0
   },
 })
 </script>
@@ -190,17 +258,17 @@ useScrollRestoration({
           },
         }
       : null,
-  restore: entry => {
-    if (!entry?.default?.el) return
+  restore: saved => {
+    if (!saved?.default?.el) return
 
-    const element = document.querySelector(entry.default.el)
+    const element = document.querySelector(saved.default.el)
     if (!element) return
 
     window.scrollTo({
       top:
         element.getBoundingClientRect().top +
         window.scrollY -
-        (entry.default.top ?? 0),
+        (saved.default.top ?? 0),
     })
   },
 })
@@ -215,21 +283,43 @@ Rely on `scroll-margin` in CSS instead of `el` + `top` to scroll a bit above an 
 
 Return `null` from `capture()` to remove the saved entry.
 
-## Keys
+## Navigation type
 
-By default, the key is `to.path + to.hash`. The same path and hash always use the same saved entry, including a new visit from a link. For example, if the user navigates to `/articles/42#comments`, scrolls down, and then navigates to `/articles/43`, navigating back **or** navigating directly again to `/articles/42#comments` will restore the previous position.
+`restore(saved, context)` receives the context of the navigation:
 
-Use a different key when pages must share or split entries:
+- `to`: the route that is displayed
+- `from`: the previously displayed route. It is `START_LOCATION` for the first displayed route, also when other navigations finish before the app is mounted
+- `navigationType`: `traverse` for Back, Forward, and `router.go()`. `push` for all other navigations, including `router.replace()`. These are the names of the [Navigation API](https://developer.mozilla.org/en-US/docs/Web/API/NavigateEvent/navigationType)
+
+For example, with a key that is shared between visits, restore the position only on Back and Forward:
 
 ```ts
-// same position for all hashes on a page
 useScrollRestoration({
-  key: to => to.path,
+  key: 'products',
+  restore: (saved, context) => {
+    if (context.navigationType === 'push') saved = null
+    SCROLL_RESTORATION_RESTORE_DEFAULT(saved, context)
+  },
+})
+```
+
+The History API cannot tell how the page was loaded, so the first navigation is always a `push`, even after a reload. After a reload or after a return from another site, `from` is `START_LOCATION` and the history entry usually has a saved position.
+
+## Keys
+
+By default, the key is `entry.key + to.path + to.hash`, where `entry` is the history entry of the route. Each history entry has its own saved position. For example, if the user navigates to `/articles/42#comments`, scrolls down, and then navigates to `/articles/43`, navigating back will restore the previous position. A link to `/articles/42#comments` creates a new entry and scrolls to `#comments`.
+
+Use a key without `entry` to share a position between all visits of a page:
+
+```ts
+// same position for all visits of a path and hash
+useScrollRestoration({
+  key: to => to.path + to.hash,
 })
 
-// different positions for different queries
+// same position for all visits and hashes of a page
 useScrollRestoration({
-  key: to => to.fullPath,
+  key: to => to.path,
 })
 
 // same position for different pages
@@ -237,6 +327,8 @@ useScrollRestoration({
   key: 'products',
 })
 ```
+
+The History API does not give unique ids to history entries, so `entry.key` is the position of the entry in the history. After Back, a new navigation reuses the position of the entries it removes. If it goes to the same path and hash, it restores their old position. With `createMemoryHistory()`, `entry.key` is an empty string, so all visits of a path and hash share a position.
 
 A nested call with the same key replaces the calls of its parent components, see [`useScrollRestoration()`](#useScrollRestoration). Other components that are active at the same time, like two sibling components, must use different keys, one for each scroll container. With the same key, they all capture and restore, and the last capture replaces the others.
 
@@ -261,3 +353,7 @@ onMounted(async () => {
 ```
 
 With the default `setupListeners`, the router still captures the position automatically.
+
+[Data loaders](../data-loaders/) that block the navigation do not need `manual`: the page renders with its data, so the restore runs on the complete page. [Lazy loaders](../data-loaders/defining-loaders.md#Non-blocking-loaders-with-lazy) do not block it.
+
+`scroll()` restores the position once. If the user scrolls before the content is ready, `scroll()` moves the page back. If the content is still too short when `scroll()` runs, the page stops before the saved position. To handle these cases, for example to apply the position again while the content grows and to stop on user input, write that logic in a custom `restore`.

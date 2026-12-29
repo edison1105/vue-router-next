@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { generateRouteNamedMap } from './generateRouteMap'
-import { PrefixTree } from '../core/tree'
+import type { ParamParserRegistry } from './generateParamParsers'
+import { createRootTreeNode } from '../core/tree'
 import { resolveOptions } from '../options'
 import { mockWarn } from '../../tests/vitest-mock-warn'
 
@@ -15,14 +16,12 @@ function formatExports(exports: string) {
 
 describe('generateRouteNamedMap', () => {
   it('works with some paths at root', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('index', 'index.vue')
     tree.insert('a', 'a.vue')
     tree.insert('b', 'b.vue')
     tree.insert('c', 'c.vue')
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/': RouteRecordInfo<
           '/',
@@ -57,7 +56,7 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('adds params', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('[a]', '[a].vue')
     tree.insert('partial-[a]', 'partial-[a].vue')
     tree.insert('[[a]]', '[[a]].vue') // optional
@@ -67,9 +66,7 @@ describe('generateRouteNamedMap', () => {
     tree.insert('[...a]', '[...a].vue') // splat
     tree.insert('[[...a]]', '[[...a]].vue') // splat
     tree.insert('[[...a]]+', '[[...a]]+.vue') // splat
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/[a]': RouteRecordInfo<
           '/[a]',
@@ -139,14 +136,12 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('handles params from raw routes', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     const a = tree.insertParsedPath(':a', 'a.vue')
     const b = tree.insertParsedPath(':b()', 'a.vue')
     expect(a.name).toBe('/:a')
     expect(b.name).toBe('/:b()')
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/:a': RouteRecordInfo<
           '/:a',
@@ -167,14 +162,12 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('handles nested params in folders', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('n/[a]/index', 'n/[a]/index.vue') // normal
     tree.insert('n/[a]/other', 'n/[a]/other.vue')
     tree.insert('n/[a]/[b]', 'n/[a]/[b].vue')
     tree.insert('n/[a]/[c]/other-[d]', 'n/[a]/[c]/other-[d].vue')
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/n/[a]/': RouteRecordInfo<
           '/n/[a]/',
@@ -209,16 +202,14 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('adds nested params', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('n/[a]', 'n/[a].vue') // normal
     // tree.insert('n/partial-[a]', 'n/partial-[a].vue') // partial
     tree.insert('n/[[a]]', 'n/[[a]].vue') // optional
     tree.insert('n/[a]+', 'n/[a]+.vue') // repeated
     tree.insert('n/[[a]]+', 'n/[[a]]+.vue') // optional repeated
     tree.insert('n/[...a]', 'n/[...a].vue') // splat
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/n/[a]': RouteRecordInfo<
           '/n/[a]',
@@ -260,7 +251,7 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('generates params from path option', () => {
-    const tree = new PrefixTree(
+    const tree = createRootTreeNode(
       resolveOptions({
         routesFolder: [{ src: 'src/pages', path: ':lang/' }],
       })
@@ -270,9 +261,7 @@ describe('generateRouteNamedMap', () => {
     tree.insert('[lang]/a', 'src/pages/a.vue')
     tree.insert('[lang]/[id]', 'src/pages/[id].vue')
 
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/[lang]/': RouteRecordInfo<
           '/[lang]/',
@@ -300,7 +289,7 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('nested children', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('a/a', 'a/a.vue')
     tree.insert('a/b', 'a/b.vue')
     tree.insert('a/c', 'a/c.vue')
@@ -309,9 +298,7 @@ describe('generateRouteNamedMap', () => {
     tree.insert('b/d', 'b/d.vue')
     tree.insert('c', 'c.vue')
     tree.insert('d', 'd.vue')
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/a/a': RouteRecordInfo<
           '/a/a',
@@ -374,14 +361,12 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('nested index routes', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('a', 'a.vue')
     tree.insert('a/index', 'a/index.vue')
     tree.insert('a/[id]', 'a/[id].vue')
     tree.insert('a/[id]/index', 'a/[id]/index.vue')
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/a': RouteRecordInfo<
           '/a',
@@ -418,14 +403,12 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('keeps parent path overrides', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     const parent = tree.insert('parent', 'parent.vue')
     const child = tree.insert('parent/child', 'parent/child.vue')
     parent.value.setOverride('parent', { path: '/' })
     expect(child.fullPath).toBe('/child')
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/parent': RouteRecordInfo<
           '/parent',
@@ -446,11 +429,9 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('sorts params by name', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('[z]/[b]/[m]', '[z]/[b]/[m].vue')
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/[z]/[b]/[m]': RouteRecordInfo<
           '/[z]/[b]/[m]',
@@ -464,12 +445,10 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('types params added by a path override', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     const node = tree.insert('users/profile', 'users/profile.vue')
     node.value.setOverride('users/profile', { path: '/users/:id' })
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/users/profile': RouteRecordInfo<
           '/users/profile',
@@ -483,16 +462,14 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('does not inherit parent params on an absolute path override', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('org/[orgId]', 'org/[orgId].vue')
     const child = tree.insert(
       'org/[orgId]/dashboard',
       'org/[orgId]/dashboard.vue'
     )
     child.value.setOverride('org/[orgId]/dashboard', { path: '/dash/:id' })
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/org/[orgId]': RouteRecordInfo<
           '/org/[orgId]',
@@ -513,7 +490,7 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('adds children route names', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('parent', 'parent.vue')
     tree.insert('parent/child', 'parent/child.vue')
     tree.insert('parent/child/subchild', 'parent/child/subchild.vue')
@@ -522,9 +499,7 @@ describe('generateRouteNamedMap', () => {
       'parent/child/subchild/grandchild.vue'
     )
     tree.insert('parent/other-child', 'parent/other-child.vue')
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/parent': RouteRecordInfo<
           '/parent',
@@ -570,12 +545,10 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('skips children without components', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('parent', 'parent.vue')
     tree.insert('parent/child/a/b/c', 'parent/child/a/b/c.vue')
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/parent': RouteRecordInfo<
           '/parent',
@@ -596,12 +569,10 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('skips the children in the index route', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('parent/index', 'parent/index.vue')
     tree.insert('parent/child', 'parent/child.vue')
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/parent/': RouteRecordInfo<
           '/parent/',
@@ -622,15 +593,13 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('does not mix children of an adjacent route', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('parent/index', 'parent/index.vue')
     tree.insert('parent/a/index', 'parent/a/index.vue')
     tree.insert('parent/a/b', 'parent/a/b.vue')
     tree.insert('parent/a/b/index', 'parent/a/b/index.vue')
     tree.insert('parent/a/b/c', 'parent/a/b/c.vue')
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/parent/': RouteRecordInfo<
           '/parent/',
@@ -673,7 +642,7 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('adds params from the path option', () => {
-    const tree = new PrefixTree(
+    const tree = createRootTreeNode(
       resolveOptions({
         routesFolder: [{ src: 'src/pages', path: '[lang]/' }],
       })
@@ -683,9 +652,7 @@ describe('generateRouteNamedMap', () => {
     tree.insert('[lang]/a', 'src/pages/a.vue')
     tree.insert('[lang]/[id]', 'src/pages/[id].vue')
 
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/[lang]/': RouteRecordInfo<
           '/[lang]/',
@@ -713,13 +680,11 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('ignores folder names in parentheses', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
 
     tree.insert('(group)/a', 'a.vue')
 
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/(group)/a': RouteRecordInfo<
           '/(group)/a',
@@ -733,13 +698,11 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('ignores nested folder names in parentheses', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
 
     tree.insert('(group)/(subgroup)/c', 'c.vue')
 
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/(group)/(subgroup)/c': RouteRecordInfo<
           '/(group)/(subgroup)/c',
@@ -754,13 +717,11 @@ describe('generateRouteNamedMap', () => {
 
   it('produces stable output for sibling group folders with same path', () => {
     const createTree = (insertionOrder: string[]) => {
-      const tree = new PrefixTree(DEFAULT_OPTIONS)
+      const tree = createRootTreeNode(DEFAULT_OPTIONS)
       insertionOrder.forEach(route => {
         tree.insert(route, `${route}.vue`)
       })
-      return formatExports(
-        generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map())
-      )
+      return formatExports(generateRouteNamedMap(tree))
     }
 
     // Group folders (user) and (user-home) both resolve to empty path segments
@@ -781,13 +742,11 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('treats files named with parentheses as index inside static folder', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
 
     tree.insert('folder/(group)', 'folder/(group).vue')
 
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/folder/(group)': RouteRecordInfo<
           '/folder/(group)',
@@ -803,7 +762,7 @@ describe('generateRouteNamedMap', () => {
   it('generates stable union types regardless of insertion order', () => {
     // Test that same routes inserted in different orders produce identical union types
     const createTree = (insertionOrder: string[]) => {
-      const tree = new PrefixTree(DEFAULT_OPTIONS)
+      const tree = createRootTreeNode(DEFAULT_OPTIONS)
       tree.insert('parent', 'parent.vue')
 
       // Insert children in the specified order
@@ -811,9 +770,7 @@ describe('generateRouteNamedMap', () => {
         tree.insert(route, `${route}.vue`)
       })
 
-      return formatExports(
-        generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map())
-      )
+      return formatExports(generateRouteNamedMap(tree))
     }
 
     // Same routes, different insertion orders
@@ -836,16 +793,14 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('excludes _parent routes from route map', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('nested/_parent', 'nested/_parent.vue')
     tree.insert('nested/index', 'nested/index.vue')
     tree.insert('nested/other', 'nested/other.vue')
 
     // _parent route creates a parent component but is non-matchable (name: false)
     // so it should NOT appear in the RouteNamedMap
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/nested/': RouteRecordInfo<
           '/nested/',
@@ -866,16 +821,14 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('excludes _parent routes without index from children union', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('nested/_parent', 'nested/_parent.vue')
     tree.insert('nested/child', 'nested/child.vue')
     tree.insert('nested/other', 'nested/other.vue')
 
     // _parent is non-matchable so it doesn't appear in the map
     // and its children (child, other) should not list _parent in their unions
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/nested/child': RouteRecordInfo<
           '/nested/child',
@@ -896,7 +849,7 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('excludes _parent routes from route map after setCustomRouteBlock', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('nested/_parent', 'nested/_parent.vue')
     tree.insert('nested/index', 'nested/index.vue')
     tree.insert('nested/other', 'nested/other.vue')
@@ -906,9 +859,7 @@ describe('generateRouteNamedMap', () => {
     nestedNode.setCustomRouteBlock('nested/_parent.vue', {})
 
     // Should NOT contain '/nested' entry — _parent convention override persists
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/nested/': RouteRecordInfo<
           '/nested/',
@@ -929,7 +880,7 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('excludes routes with empty names from route map', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('parent', 'parent.vue')
     tree.insert('child', 'child.vue')
     tree.insert('parent/child', 'parent/child.vue')
@@ -938,9 +889,7 @@ describe('generateRouteNamedMap', () => {
     const parentNode = tree.children.get('parent')!
     parentNode.value.setOverride('parent', { name: '' })
 
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/child': RouteRecordInfo<
           '/child',
@@ -961,7 +910,7 @@ describe('generateRouteNamedMap', () => {
   })
 
   it('excludes child routes with empty names from parent children union', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('parent', 'parent.vue')
     tree.insert('parent/child1', 'parent/child1.vue')
     tree.insert('parent/child2', 'parent/child2.vue')
@@ -971,9 +920,7 @@ describe('generateRouteNamedMap', () => {
     const child2Node = tree.children.get('parent')!.children.get('child2')!
     child2Node.value.setOverride('parent/child2', { name: '' })
 
-    expect(
-      formatExports(generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map()))
-    ).toMatchInlineSnapshot(`
+    expect(formatExports(generateRouteNamedMap(tree))).toMatchInlineSnapshot(`
       "export interface RouteNamedMap {
         '/parent': RouteRecordInfo<
           '/parent',
@@ -1002,21 +949,42 @@ describe('generateRouteNamedMap', () => {
   })
 
   describe('experimental param parsers with query params', () => {
-    const OPTIONS_WITH_PARSERS = resolveOptions({
-      experimental: { paramParsers: true },
+    it('adds the params of the query parsers of the page and its parents', () => {
+      const tree = createRootTreeNode(DEFAULT_OPTIONS)
+      tree
+        .insert('search/_parent', 'search/_parent.vue')
+        .value.setEditOverride('params', { query: { $parsers: ['search'] } })
+      tree
+        .insert('search/index', 'search/index.vue')
+        .value.setEditOverride('params', {
+          query: { $parsers: ['tab'], page: 'int' },
+        })
+      const paramParsers: ParamParserRegistry = new Map([
+        ['search', { filePath: '/params/search.ts', kind: 'query' }],
+        ['tab', { filePath: '/params/tab.ts', kind: 'query' }],
+      ])
+      expect(formatExports(generateRouteNamedMap(tree, paramParsers)))
+        .toMatchInlineSnapshot(`
+          "export interface RouteNamedMap {
+            '/search/': RouteRecordInfo<
+              '/search/',
+              '/search',
+              { 'page'?: number | undefined } & _ExtractQueryParserParamsRaw<QueryParser_search> & _ExtractQueryParserParamsRaw<QueryParser_tab>,
+              { 'page': number | undefined } & _ExtractQueryParserParams<QueryParser_search> & _ExtractQueryParserParams<QueryParser_tab>,
+              | never
+            >,
+          }"
+        `)
     })
 
     it('includes undefined for optional query params without default', () => {
-      const tree = new PrefixTree(OPTIONS_WITH_PARSERS)
+      const tree = createRootTreeNode(DEFAULT_OPTIONS)
       const node = tree.insert('search', 'search.vue')
       node.value.setEditOverride('params', {
         query: { q: {} },
       })
-      expect(
-        formatExports(
-          generateRouteNamedMap(tree, OPTIONS_WITH_PARSERS, new Map())
-        )
-      ).toMatchInlineSnapshot(`
+      expect(formatExports(generateRouteNamedMap(tree, new Map())))
+        .toMatchInlineSnapshot(`
         "export interface RouteNamedMap {
           '/search': RouteRecordInfo<
             '/search',
@@ -1030,16 +998,13 @@ describe('generateRouteNamedMap', () => {
     })
 
     it('only accepts undefined on push for query params with default', () => {
-      const tree = new PrefixTree(OPTIONS_WITH_PARSERS)
+      const tree = createRootTreeNode(DEFAULT_OPTIONS)
       const node = tree.insert('search', 'search.vue')
       node.value.setEditOverride('params', {
         query: { limit: { parser: 'int', default: '10' } },
       })
-      expect(
-        formatExports(
-          generateRouteNamedMap(tree, OPTIONS_WITH_PARSERS, new Map())
-        )
-      ).toMatchInlineSnapshot(`
+      expect(formatExports(generateRouteNamedMap(tree, new Map())))
+        .toMatchInlineSnapshot(`
         "export interface RouteNamedMap {
           '/search': RouteRecordInfo<
             '/search',
@@ -1053,16 +1018,13 @@ describe('generateRouteNamedMap', () => {
     })
 
     it('does not include undefined for required query params', () => {
-      const tree = new PrefixTree(OPTIONS_WITH_PARSERS)
+      const tree = createRootTreeNode(DEFAULT_OPTIONS)
       const node = tree.insert('search', 'search.vue')
       node.value.setEditOverride('params', {
         query: { q: { required: true } },
       })
-      expect(
-        formatExports(
-          generateRouteNamedMap(tree, OPTIONS_WITH_PARSERS, new Map())
-        )
-      ).toMatchInlineSnapshot(`
+      expect(formatExports(generateRouteNamedMap(tree, new Map())))
+        .toMatchInlineSnapshot(`
         "export interface RouteNamedMap {
           '/search': RouteRecordInfo<
             '/search',
@@ -1076,16 +1038,13 @@ describe('generateRouteNamedMap', () => {
     })
 
     it('includes undefined for default: undefined', () => {
-      const tree = new PrefixTree(OPTIONS_WITH_PARSERS)
+      const tree = createRootTreeNode(DEFAULT_OPTIONS)
       const node = tree.insert('search', 'search.vue')
       node.value.setEditOverride('params', {
         query: { q: { default: 'undefined' } },
       })
-      expect(
-        formatExports(
-          generateRouteNamedMap(tree, OPTIONS_WITH_PARSERS, new Map())
-        )
-      ).toMatchInlineSnapshot(`
+      expect(formatExports(generateRouteNamedMap(tree, new Map())))
+        .toMatchInlineSnapshot(`
         "export interface RouteNamedMap {
           '/search': RouteRecordInfo<
             '/search',
@@ -1099,7 +1058,7 @@ describe('generateRouteNamedMap', () => {
     })
 
     it('handles mixed optional and required query params', () => {
-      const tree = new PrefixTree(OPTIONS_WITH_PARSERS)
+      const tree = createRootTreeNode(DEFAULT_OPTIONS)
       const node = tree.insert('search', 'search.vue')
       node.value.setEditOverride('params', {
         query: {
@@ -1109,11 +1068,8 @@ describe('generateRouteNamedMap', () => {
           filter: { parser: 'int' },
         },
       })
-      expect(
-        formatExports(
-          generateRouteNamedMap(tree, OPTIONS_WITH_PARSERS, new Map())
-        )
-      ).toMatchInlineSnapshot(`
+      expect(formatExports(generateRouteNamedMap(tree, new Map())))
+        .toMatchInlineSnapshot(`
         "export interface RouteNamedMap {
           '/search': RouteRecordInfo<
             '/search',
@@ -1127,7 +1083,7 @@ describe('generateRouteNamedMap', () => {
     })
 
     it('handles array format query params', () => {
-      const tree = new PrefixTree(OPTIONS_WITH_PARSERS)
+      const tree = createRootTreeNode(DEFAULT_OPTIONS)
       const node = tree.insert('search', 'search.vue')
       node.value.setEditOverride('params', {
         query: {
@@ -1135,17 +1091,14 @@ describe('generateRouteNamedMap', () => {
           ids: { parser: 'int', format: 'array', required: true },
         },
       })
-      expect(
-        formatExports(
-          generateRouteNamedMap(tree, OPTIONS_WITH_PARSERS, new Map())
-        )
-      ).toMatchInlineSnapshot(`
+      expect(formatExports(generateRouteNamedMap(tree, new Map())))
+        .toMatchInlineSnapshot(`
         "export interface RouteNamedMap {
           '/search': RouteRecordInfo<
             '/search',
             '/search',
             { 'ids': number[], 'tags'?: string[] | undefined },
-            { 'ids': number[], 'tags': string[] | undefined },
+            { 'ids': number[], 'tags': string[] },
             | never
           >,
         }"
@@ -1153,7 +1106,7 @@ describe('generateRouteNamedMap', () => {
     })
 
     it('dedupes a query param declared by a parent and a child', () => {
-      const tree = new PrefixTree(OPTIONS_WITH_PARSERS)
+      const tree = createRootTreeNode(DEFAULT_OPTIONS)
       const parent = tree.insert('org', 'org.vue')
       parent.value.setEditOverride('params', { query: { q: {} } })
       const child = tree.insert('org/list', 'org/list.vue')
@@ -1161,11 +1114,8 @@ describe('generateRouteNamedMap', () => {
 
       // `q` is declared twice, it must appear once in the type and the child
       // declaration wins
-      expect(
-        formatExports(
-          generateRouteNamedMap(tree, OPTIONS_WITH_PARSERS, new Map())
-        )
-      ).toMatchInlineSnapshot(`
+      expect(formatExports(generateRouteNamedMap(tree, new Map())))
+        .toMatchInlineSnapshot(`
         "export interface RouteNamedMap {
           '/org': RouteRecordInfo<
             '/org',
@@ -1188,17 +1138,11 @@ describe('generateRouteNamedMap', () => {
 
   describe('unnamed params', () => {
     mockWarn()
-    const OPTIONS_WITH_PARSERS = resolveOptions({
-      experimental: { paramParsers: true },
-    })
-
     it('skips unnamed params with param parsers enabled', () => {
-      const tree = new PrefixTree(OPTIONS_WITH_PARSERS)
+      const tree = createRootTreeNode(DEFAULT_OPTIONS)
       // `[[]]+` produces a param without a name
       tree.insert('[[]]+', '[[]]+.vue')
-      const routeMap = formatExports(
-        generateRouteNamedMap(tree, OPTIONS_WITH_PARSERS, new Map())
-      )
+      const routeMap = formatExports(generateRouteNamedMap(tree, new Map()))
       expect('VUE_ROUTER_B0017').toHaveBeenWarnedTimes(1)
       expect('VUE_ROUTER_B0028').toHaveBeenWarnedTimes(1)
 
@@ -1216,11 +1160,9 @@ describe('generateRouteNamedMap', () => {
     })
 
     it('skips unnamed params without param parsers', () => {
-      const tree = new PrefixTree(DEFAULT_OPTIONS)
+      const tree = createRootTreeNode(DEFAULT_OPTIONS)
       tree.insert('[[]]+', '[[]]+.vue')
-      const routeMap = formatExports(
-        generateRouteNamedMap(tree, DEFAULT_OPTIONS, new Map())
-      )
+      const routeMap = formatExports(generateRouteNamedMap(tree))
       expect('VUE_ROUTER_B0017').toHaveBeenWarnedTimes(1)
       expect('VUE_ROUTER_B0028').toHaveBeenWarnedTimes(1)
 

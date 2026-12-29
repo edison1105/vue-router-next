@@ -2,7 +2,7 @@ import type { LocationQuery } from '../../query'
 import type { Router } from '../../router'
 import type { RouteLocationNormalizedLoaded } from '../../typed-routes'
 import type { DataLoaderEntryBase, UseDataLoader } from './createDataLoader'
-import { IS_USE_DATA_LOADER_KEY } from './meta-extensions'
+import { IS_USE_DATA_LOADER_KEY } from './symbols'
 
 /**
  * Check if a value is a `DataLoader`.
@@ -14,23 +14,59 @@ export function isDataLoader(loader: any): loader is UseDataLoader {
 }
 
 /**
+ * Context of the data loader that is currently running. Nested loaders read it
+ * to find their parent loader, the router, and the target route.
+ *
+ * @internal: data loaders authoring only.
+ */
+export type LoaderContext = readonly [
+  /**
+   * Entry of the parent loader.
+   */
+  entry: DataLoaderEntryBase,
+
+  /**
+   * Router instance that runs the navigation.
+   */
+  router: Router,
+
+  /**
+   * Target route of the navigation.
+   */
+  route: RouteLocationNormalizedLoaded,
+]
+
+/**
+ * Fallback storage when `AsyncLocalStorage` is missing (browsers). Only one
+ * router runs there, so a global is safe.
+ *
  * @internal: data loaders authoring only. Use `getCurrentContext` instead.
  */
-export let currentContext:
-  | readonly [
-      entry: DataLoaderEntryBase,
-      router: Router,
-      route: RouteLocationNormalizedLoaded,
-    ]
-  | undefined
-  | null
+export let currentContext: LoaderContext | undefined | null
 
-export function getCurrentContext() {
+// a global is shared by concurrent SSR requests, so the context must follow
+// the async chain. No static import to keep browser bundles unchanged
+const AsyncStorage = (globalThis as any).process?.getBuiltinModule?.(
+  'node:async_hooks'
+)?.AsyncLocalStorage
+const asyncStorage: {
+  getStore(): LoaderContext | null | undefined
+  enterWith(store: LoaderContext | null): void
+} = AsyncStorage && new AsyncStorage()
+
+/**
+ * Get the context of the loader that is currently running. Returns an empty
+ * array outside of a loader.
+ *
+ * @internal: data loaders authoring only.
+ */
+export function getCurrentContext(): LoaderContext | readonly [] {
   // an empty array allows destructuring without checking if it's undefined
-  return currentContext || ([] as const)
+  return (
+    (asyncStorage ? asyncStorage.getStore() : currentContext) || ([] as const)
+  )
 }
 
-// TODO: rename parentContext
 /**
  * Sets the current context for data loaders. This allows for nested loaders to be aware of their parent context.
  * INTERNAL ONLY.
@@ -41,7 +77,9 @@ export function getCurrentContext() {
 export function setCurrentContext(
   context?: typeof currentContext | readonly []
 ) {
-  currentContext = context ? (context.length ? context : null) : null
+  const value = context?.length ? context : null
+  if (asyncStorage) asyncStorage.enterWith(value)
+  else currentContext = value
 }
 
 /**
@@ -49,8 +87,8 @@ export function setCurrentContext(
  * @param promise - promise to wrap
  */
 export function withLoaderContext<P extends Promise<unknown>>(promise: P): P {
-  const context = currentContext
-  return promise.finally(() => (currentContext = context)) as P
+  const context = getCurrentContext()
+  return promise.finally(() => setCurrentContext(context)) as P
 }
 
 /**
@@ -68,7 +106,7 @@ export type _PromiseMerged<PromiseType, RawType = PromiseType> = RawType &
 export function trackRoute(route: RouteLocationNormalizedLoaded) {
   const [params, paramReads] = trackObjectReads(route.params)
   const [query, queryReads] = trackObjectReads(route.query)
-  let hash: { v: string | null } = { v: null }
+  const hash: { v: string | null } = { v: null }
   return [
     {
       ...route,
@@ -95,9 +133,7 @@ function trackObjectReads<T extends Record<string, unknown>>(obj: T) {
   return [
     new Proxy(obj, {
       get(target, p: Extract<keyof T, string>, receiver) {
-        const value = Reflect.get(target, p, receiver)
-        reads[p] = value
-        return value
+        return (reads[p] = Reflect.get(target, p, receiver))
       },
     }),
     reads,
@@ -105,11 +141,12 @@ function trackObjectReads<T extends Record<string, unknown>>(obj: T) {
 }
 
 /**
- * Returns `true` if `inner` is a subset of `outer`. Used to check if a tr
+ * Returns `true` if `inner` is a subset of `outer`. Used to check if the
+ * tracked properties of a route changed.
  *
  * @internal
- * @param outer - the bigger params
  * @param inner - the smaller params
+ * @param outer - the bigger params
  */
 export function isSubsetOf(
   inner: Partial<LocationQuery>,
@@ -118,19 +155,13 @@ export function isSubsetOf(
   for (const key in inner) {
     const innerValue = inner[key]
     const outerValue = outer[key]
-    if (typeof innerValue === 'string') {
-      if (innerValue !== outerValue) return false
-    } else if (!innerValue || !outerValue) {
-      // if one of them is undefined, we need to check if the other is undefined too
-      if (innerValue !== outerValue) return false
-    } else {
-      if (
-        !Array.isArray(outerValue) ||
-        outerValue.length !== innerValue.length ||
-        innerValue.some((value, i) => value !== outerValue[i])
-      )
-        return false
-    }
+    if (
+      Array.isArray(innerValue) && Array.isArray(outerValue)
+        ? innerValue.length !== outerValue.length ||
+          innerValue.some((value, i) => value !== outerValue[i])
+        : innerValue !== outerValue
+    )
+      return false
   }
 
   return true

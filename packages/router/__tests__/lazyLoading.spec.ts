@@ -1,9 +1,9 @@
-import fakePromise from 'faked-promise'
 import { createRouter } from '../src/router'
 import { createMemoryHistory } from '../src/history/memory'
 import type { RouterOptions } from '../src/router'
 import type { RouteComponent } from '../src/types'
 import { ticks } from './utils'
+import { NavigationFailureType } from '../src/errors'
 import type { FunctionalComponent } from 'vue'
 import { h } from 'vue'
 import { mockWarn } from './vitest-mock-warn'
@@ -18,7 +18,7 @@ function newRouter(options: Partial<RouterOptions> = {}) {
 }
 
 function createLazyComponent() {
-  const [promise, resolve, reject] = fakePromise()
+  const { promise, resolve, reject } = Promise.withResolvers<void>()
 
   return {
     component: vi.fn(() => promise.then(() => ({}) as RouteComponent)),
@@ -295,6 +295,45 @@ describe('Lazy Loading', () => {
       path: '/',
       matched: [],
     })
+  })
+
+  // TODO: the push rejects with the lazy load error instead of a cancelled
+  // failure. Fine for now: the navigation still fails, and the error is useful.
+  // Fix only if it stays simple and does not add another race condition.
+  it.todo('handles a lazy load failure of a cancelled navigation', async () => {
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    const first = Promise.withResolvers<RouteComponent>()
+    const second = Promise.withResolvers<RouteComponent>()
+    const loadStarted = Promise.withResolvers<void>()
+    // not vi.fn(): spies attach a handler to the returned promise
+    const loadSecond = () => {
+      loadStarted.resolve()
+      return second.promise
+    }
+    const { router } = newRouter({
+      routes: [
+        { path: '/', component: {} },
+        {
+          path: '/foo',
+          components: { default: () => first.promise, other: loadSecond },
+        },
+      ],
+    })
+
+    const pFoo = router.push('/foo')
+    await loadStarted.promise
+    // the user navigates away while the chunks load
+    await router.push('/')
+    first.resolve({})
+    second.reject(new Error('network error'))
+    await expect(pFoo).resolves.toMatchObject({
+      type: NavigationFailureType.cancelled,
+    })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    process.off('unhandledRejection', unhandled)
+
+    expect(unhandled).not.toHaveBeenCalled()
   })
 
   it('aborts the navigation if nested async fails', async () => {

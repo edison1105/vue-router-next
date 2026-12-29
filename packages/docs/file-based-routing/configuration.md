@@ -48,9 +48,19 @@ VueRouter({
     dotNesting: true,
   },
 
+  // trailing slash handling of the experimental resolver: 'always', 'never', or 'ignore'
+  trailingSlash: 'never',
+
   // watch the routes folders for changes during dev
+  // uses the watcher of Vite: it ignores `node_modules` by default
   // disabled by default when the `CI` env variable is set
   watch: !process.env.CI,
+
+  /*
+   * match paths case sensitively (experimental resolver only)
+   * percent-encoded characters must use uppercase hex (`%C3%A9`)
+   */
+  caseSensitive: false,
 
   // modify routes individually
   async extendRoute(route) {

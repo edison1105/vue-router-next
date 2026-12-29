@@ -1,6 +1,5 @@
 import type { TreeNode } from './tree'
 import type { RouteRecordOverride, TreePathParam } from './treeNodeValue'
-import { pascalCase } from 'scule'
 import type { ResolvedOptions, RoutesFolderOptionResolved } from '../options'
 import { _OverridableOption } from '../options'
 import { toStringLiteral } from '../utils'
@@ -130,6 +129,79 @@ function paramToName({ paramName, modifier, isSplat }: TreePathParam) {
   }`
 }
 
+function safeDecode(text: string): string {
+  try {
+    return decodeURIComponent(text)
+  } catch {
+    // e.g. a lone `%` from `[x+25]`
+    return text
+  }
+}
+
+const NUMBER_CHAR_RE = /\d/
+const CASE_SPLITTERS = new Set(['-', '_', '/', '.'])
+
+function isUppercase(char: string): boolean | undefined {
+  if (NUMBER_CHAR_RE.test(char)) return undefined
+  return char !== char.toLowerCase()
+}
+
+function splitByCase(str: string): string[] {
+  const parts: string[] = []
+  if (!str) return parts
+
+  let buff = ''
+  let previousUpper: boolean | undefined
+  let previousSplitter: boolean | undefined
+
+  for (const char of str) {
+    const isSplitter = CASE_SPLITTERS.has(char)
+    if (isSplitter) {
+      parts.push(buff)
+      buff = ''
+      previousUpper = undefined
+      continue
+    }
+
+    const isUpper = isUppercase(char)
+    if (previousSplitter === false) {
+      if (previousUpper === false && isUpper === true) {
+        parts.push(buff)
+        buff = char
+        previousUpper = isUpper
+        continue
+      }
+      if (previousUpper === true && isUpper === false && buff.length > 1) {
+        const lastChar = buff.at(-1)!
+        parts.push(buff.slice(0, -1))
+        buff = lastChar + char
+        previousUpper = isUpper
+        continue
+      }
+    }
+
+    buff += char
+    previousUpper = isUpper
+    previousSplitter = isSplitter
+  }
+
+  parts.push(buff)
+  return parts
+}
+
+function upperFirst(str: string): string {
+  return str ? str[0]!.toUpperCase() + str.slice(1) : ''
+}
+
+export function pascalCase(str: string): string {
+  return str ? splitByCase(str).map(upperFirst).join('') : ''
+}
+
+export function camelCase(str: string): string {
+  const pascal = pascalCase(str)
+  return pascal ? pascal[0]!.toLowerCase() + pascal.slice(1) : ''
+}
+
 /**
  * Creates a name based of the node path segments.
  *
@@ -142,14 +214,18 @@ export function getPascalCaseRouteName(node: TreeNode): string {
   let name = node.value.subSegments
     .map(segment => {
       if (typeof segment === 'string') {
-        return pascalCase(segment)
+        // static parts of file segments are encoded
+        return pascalCase(safeDecode(segment))
       }
       // else it's a param
       return paramToName(segment)
     })
     .join('')
 
-  if (node.value.components.size && node.children.has('index')) {
+  if (
+    node.hasComponents &&
+    node.children.values().some(child => child.value.isIndex)
+  ) {
     name += 'Parent'
   }
 
@@ -173,13 +249,14 @@ export function getFileBasedRouteName(node: TreeNode): string {
   return (
     getFileBasedRouteName(node.parent) +
     '/' +
-    (node.value.rawSegment === 'index' ? '' : node.value.rawSegment)
+    (node.value.isIndex ? '' : node.value.rawSegment)
   )
 }
 
 export function mergeRouteRecordOverride(
   a: RouteRecordOverride,
-  b: RouteRecordOverride
+  b: RouteRecordOverride,
+  deepMeta = false
 ): RouteRecordOverride {
   const merged: RouteRecordOverride = {}
   const keys = [
@@ -194,7 +271,10 @@ export function mergeRouteRecordOverride(
       const newAlias: string[] = []
       merged[key] = newAlias.concat(a.alias || [], b.alias || [])
     } else if (key === 'meta') {
-      merged[key] = mergeDeep(a[key] || {}, b[key] || {})
+      merged[key] = deepMeta
+        ? mergeDeep(a[key] || {}, b[key] || {})
+        : // file overrides replace each other, like named views at runtime
+          { ...a[key], ...b[key] }
     } else if (key === 'params') {
       merged[key] = {
         path: {
@@ -205,10 +285,8 @@ export function mergeRouteRecordOverride(
           ...a[key]?.query,
           ...b[key]?.query,
         },
-        hash: {
-          ...a[key]?.hash,
-          ...b[key]?.hash,
-        },
+        // a route has only one hash param: replace it instead of merging names
+        hash: b[key]?.hash ?? a[key]?.hash,
       }
     } else {
       // @ts-expect-error: TS cannot see it's the same key

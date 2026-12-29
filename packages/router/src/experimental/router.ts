@@ -1,9 +1,9 @@
+import type { TypesConfig } from '../config'
 import type { NavigationRedirectError } from '../errors'
 import {
   createRouterError,
   ErrorTypes,
   isNavigationFailure,
-  type _ErrorListener,
   type NavigationFailure,
 } from '../errors'
 import type { ShallowRef } from 'vue'
@@ -11,14 +11,9 @@ import { nextTick, shallowRef, unref, warn, type App } from 'vue'
 import {
   NavigationType,
   type HistoryState,
-  type RouterHistory,
+  type EXPERIMENTAL_RouterHistory,
 } from '../history/common'
-// `parseQuery` and `stringifyQuery` are only read by the classic router, so
-// they are typed after the classic query, whose values can also be scalars
-import {
-  stringifyQuery as originalStringifyQuery,
-  type parseQuery as originalParseQuery,
-} from '../query'
+import { stringifyQuery } from '../query'
 import type { Router } from '../router'
 import {
   type _ScrollPositionNormalized,
@@ -28,23 +23,24 @@ import {
   scrollToPosition,
 } from '../scrollBehavior'
 import type {
-  _NavigationGuardResolved,
-  NavigationGuard,
-  NavigationGuardWithThis,
-  NavigationHookAfter,
-  RouteLocation,
   RouteLocationAsPath,
   RouteLocationAsRelative,
-  RouteLocationAsRelativeTyped,
   RouteLocationAsString,
-  RouteLocationNormalized,
-  RouteLocationNormalizedLoaded,
   RouteLocationRaw,
-  RouteLocationResolved,
   RouteMap,
+  RouteLocationNormalizedLoaded,
   RouteRecordNameGeneric,
-  RouteRecordRedirectOption,
 } from '../typed-routes'
+import type {
+  EXPERIMENTAL_ErrorListener,
+  EXPERIMENTAL_NavigationGuard,
+  EXPERIMENTAL_NavigationHookAfter,
+  EXPERIMENTAL_RouteLocationAsNamedTyped,
+  EXPERIMENTAL_RouteLocationAsRelativeTyped,
+  EXPERIMENTAL_RouteLocationNormalized,
+  EXPERIMENTAL_RouteLocationResolved,
+  EXPERIMENTAL_RouteRecordRedirectOption,
+} from './route-location'
 import type {
   Lazy,
   RawRouteComponent,
@@ -52,17 +48,15 @@ import type {
   RouteMeta,
 } from '../types'
 import { useCallbacks } from '../utils/callbacks'
+import type { LinkClass } from './RouterLink'
 import {
   createReactiveRoute,
   isSameRouteLocation,
   START_LOCATION_NORMALIZED,
 } from '../location'
 import { assign, isArray, isBrowser, noop } from '../utils'
-import {
-  extractChangingRecords,
-  extractComponentsGuards,
-  guardToPromiseFn,
-} from '../navigationGuards'
+import { extractChangingRecords } from '../navigationGuards'
+import { guardToPromiseFn, loadRecordsComponents } from './navigation-guards'
 import { addDevtools } from '../devtools'
 import {
   routeLocationKey,
@@ -93,18 +87,23 @@ import type {
 } from './route-props'
 import type { RecordName } from './route-resolver/resolver-abstract'
 import type { RouteLocationNormalizedLoadedGeneric } from '../typed-routes'
+import { warnNonArrayQueryValues } from './query'
+
+// TODO(v6): remove with the classic router
+/**
+ * Location type of the helpers shared with the classic router. They only read
+ * properties that both locations have.
+ */
+type ClassicLocation = RouteLocationNormalizedLoaded
+
+const START_LOCATION =
+  START_LOCATION_NORMALIZED as unknown as EXPERIMENTAL_RouteLocationNormalized
 
 /**
  * resolve, reject arguments of Promise constructor
  * @internal
  */
 export type _OnReadyCallback = [() => void, (reason?: any) => void]
-
-// NOTE: we could override each type with the new matched array but this would
-// interface RouteLocationResolved<Name extends keyof RouteMap = keyof RouteMap>
-//   extends Omit<_RouteLocationResolved<Name>, 'matched'> {
-//   matched: EXPERIMENTAL_RouteRecordNormalized[]
-// }
 
 // TODO: completely remove the PathParserOptions extends here
 
@@ -127,7 +126,7 @@ export interface EXPERIMENTAL_RouterOptions_Base extends PathParserOptions {
    * })
    * ```
    */
-  history: RouterHistory
+  history: EXPERIMENTAL_RouterHistory
 
   /**
    * Function to control scrolling when navigating between pages. Can return a
@@ -148,54 +147,6 @@ export interface EXPERIMENTAL_RouterOptions_Base extends PathParserOptions {
    * [migration guide](https://router.vuejs.org/experimental/scroll-restoration.html#migrating-from-scrollbehavior).
    */
   scrollBehavior?: RouterScrollBehavior
-
-  /**
-   * Custom implementation to parse a query. See its counterpart,
-   * {@link EXPERIMENTAL_RouterOptions_Base.stringifyQuery}.
-   *
-   * @example
-   * Let's say you want to use the [qs package](https://github.com/ljharb/qs)
-   * to parse queries, you can provide both `parseQuery` and `stringifyQuery`:
-   * ```js
-   * import qs from 'qs'
-   *
-   * createRouter({
-   *   // other options...
-   *   parseQuery: qs.parse,
-   *   stringifyQuery: qs.stringify,
-   * })
-   * ```
-   *
-   * @deprecated this option is ignored in favor of using a custom resolver
-   * that handles query parsing and adds a `$query` property to the params. See
-   * the [TODO: migration guide](https://router.vuejs.org/experimental/query-parsing.html#migrating-from-parsequery-and-stringifyquery).
-   */
-  parseQuery?: typeof originalParseQuery
-
-  /**
-   * Custom implementation to stringify a query object. Should not prepend a leading `?`.
-   * {@link parseQuery} counterpart to handle query parsing.
-   */
-
-  stringifyQuery?: typeof originalStringifyQuery
-
-  /**
-   * Default class applied to active {@link RouterLink}. If none is provided,
-   * `router-link-active` will be applied.
-   */
-  linkActiveClass?: string
-
-  /**
-   * Default class applied to exact active {@link RouterLink}. If none is provided,
-   * `router-link-exact-active` will be applied.
-   */
-  linkExactActiveClass?: string
-
-  /**
-   * Default class applied to non-active {@link RouterLink}. If none is provided,
-   * `router-link-inactive` will be applied.
-   */
-  // linkInactiveClass?: string
 }
 
 /**
@@ -207,7 +158,7 @@ export interface EXPERIMENTAL_RouteRecord_Base extends EXPERIMENTAL_ResolverReco
    * before any navigation guard and triggers a new navigation with the new
    * target location.
    */
-  redirect?: RouteRecordRedirectOption
+  redirect?: EXPERIMENTAL_RouteRecordRedirectOption
 
   // TODO: deprecate, expose utils to compare resolved routes, and document
   // how to create a meta field that does the same
@@ -216,8 +167,8 @@ export interface EXPERIMENTAL_RouteRecord_Base extends EXPERIMENTAL_ResolverReco
    * effect if the record has a `redirect` property.
    */
   // beforeEnter?:
-  //   | NavigationGuardWithThis<undefined>
-  //   | NavigationGuardWithThis<undefined>[]
+  //   | EXPERIMENTAL_NavigationGuard
+  //   | EXPERIMENTAL_NavigationGuard[]
 
   /**
    * Arbitrary data attached to the record.
@@ -254,7 +205,7 @@ export interface EXPERIMENTAL_RouteRecord_Redirect
     Omit<EXPERIMENTAL_ResolverRecord_Matchable, 'parent' | 'aliasOf'> {
   components?: Record<string, RawRouteComponent>
 
-  redirect: RouteRecordRedirectOption // must be defined
+  redirect: EXPERIMENTAL_RouteRecordRedirectOption // must be defined
 }
 
 export interface EXPERIMENTAL_RouteRecord_Group
@@ -308,18 +259,14 @@ export interface EXPERIMENTAL_RouteRecordNormalized_Base {
    *
    * @internal
    */
-  leaveGuards: Set<NavigationGuard>
+  leaveGuards: Set<EXPERIMENTAL_NavigationGuard>
 
   /**
    * Registered update guards
    *
    * @internal
    */
-  updateGuards: Set<NavigationGuard>
-
-  // FIXME: remove the need for this, it's only needed if using options API
-  // for in-options navigation guards (beforeRouteLeave, beforeRouteUpdate's this)
-  instances: Record<string, unknown>
+  updateGuards: Set<EXPERIMENTAL_NavigationGuard>
 }
 
 export interface EXPERIMENTAL_RouteRecordNormalized_Group
@@ -353,6 +300,22 @@ export type EXPERIMENTAL_RouteRecordNormalized_Matchable =
 export type EXPERIMENTAL_RouteRecordNormalized =
   | EXPERIMENTAL_RouteRecordNormalized_Matchable
   | EXPERIMENTAL_RouteRecordNormalized_Group
+
+/**
+ * Resolver used by the experimental router. It can be customized via
+ * {@link TypesConfig} `_AutoResolver`, e.g. the dynamic resolver generated by
+ * `vue-router/auto-resolver`.
+ *
+ * @internal
+ */
+type EXPERIMENTAL_RouterResolver =
+  TypesConfig extends Record<
+    '_AutoResolver',
+    infer Resolver extends
+      EXPERIMENTAL_ResolverFixed<EXPERIMENTAL_RouteRecordNormalized_Matchable>
+  >
+    ? Resolver
+    : EXPERIMENTAL_ResolverFixed<EXPERIMENTAL_RouteRecordNormalized_Matchable>
 
 /**
  * Replaces `props` and `components` of a record type with typed versions.
@@ -429,8 +392,6 @@ export function normalizeRouteRecord(
     // parent: null,
     // aliasOf: null,
     ...(record as EXPERIMENTAL_RouteRecordRaw),
-    // FIXME: to be removed
-    instances: {},
     leaveGuards: new Set(),
     updateGuards: new Set(),
   }
@@ -438,7 +399,8 @@ export function normalizeRouteRecord(
   // logged or anything. It's just used for internal
   // advanced use cases like data loaders
   Object.defineProperty(normalizedRecord, 'mods', {
-    value: {},
+    // aliases share their components, which are only loaded once
+    value: record.aliasOf?.mods || {},
   })
 
   return normalizedRecord as
@@ -458,7 +420,23 @@ export interface EXPERIMENTAL_RouterOptions extends EXPERIMENTAL_RouterOptions_B
    *
    * @experimental
    */
-  resolver: EXPERIMENTAL_ResolverFixed<EXPERIMENTAL_RouteRecordNormalized_Matchable>
+  resolver: EXPERIMENTAL_RouterResolver
+
+  /**
+   * Computes the class of {@link RouterLink}. It receives the active state of
+   * the link (`0` is inactive, `1` is active, `2` is exact active), the
+   * resolved target, and the current route. The `linkClass` prop of a link
+   * replaces it. Defaults to `router-link-active` and
+   * `router-link-exact-active`.
+   *
+   * @example
+   * ```js
+   * createRouter({
+   *   linkClass: state => (state ? 'text-indigo-600' : 'text-gray-500'),
+   * })
+   * ```
+   */
+  linkClass?: LinkClass
 }
 
 // TODO: Make the Router extends the resolver so that it automatically exposes
@@ -475,13 +453,6 @@ export interface EXPERIMENTAL_RouterOptions extends EXPERIMENTAL_RouterOptions_B
 export interface EXPERIMENTAL_Router_Base<
   TRecord,
 > extends DataLoaderExtensions {
-  // NOTE: for dynamic routing we need this
-  // <TRouteRecordRaw, TRouteRecord>
-  /**
-   * Current {@link RouteLocationNormalized}
-   */
-  readonly currentRoute: ShallowRef<RouteLocationNormalizedLoaded>
-
   /**
    * Allows turning off the listening of history events. This is a low level api for micro-frontend.
    */
@@ -499,27 +470,6 @@ export interface EXPERIMENTAL_Router_Base<
    * Get a full list of all the {@link RouteRecord | route records}.
    */
   getRoutes(): TRecord[]
-
-  /**
-   * Returns the {@link RouteLocation | normalized version} of a
-   * {@link RouteLocationRaw | route location}. Also includes an `href` property
-   * that includes any existing `base`. By default, the `currentLocation` used is
-   * `router.currentRoute` and should only be overridden in advanced use cases.
-   *
-   * @param to - Raw route location to resolve
-   * @param currentLocation - Optional current location to resolve against
-   */
-  resolve<Name extends keyof RouteMap = keyof RouteMap>(
-    to: RouteLocationAsRelativeTyped<RouteMap, Name>,
-    // NOTE: This version doesn't work probably because it infers the type too early
-    // | RouteLocationAsRelative<Name>
-    currentLocation?: RouteLocationNormalizedLoaded
-  ): RouteLocationResolved<Name>
-  resolve(
-    // not having the overload produces errors in RouterLink calls to router.resolve()
-    to: RouteLocationAsString | RouteLocationAsRelative | RouteLocationAsPath,
-    currentLocation?: RouteLocationNormalizedLoaded
-  ): RouteLocationResolved
 
   /**
    * Programmatically navigate to a new URL by pushing an entry in the history
@@ -559,62 +509,6 @@ export interface EXPERIMENTAL_Router_Base<
   go(delta: number): void
 
   /**
-   * Add a navigation guard that executes before any navigation. Returns a
-   * function that removes the registered guard.
-   *
-   * @param guard - navigation guard to add
-   */
-  beforeEach(guard: NavigationGuardWithThis<undefined>): () => void
-
-  /**
-   * Add a navigation guard that executes before navigation is about to be
-   * resolved. At this state all component have been fetched and other
-   * navigation guards have been successful. Returns a function that removes the
-   * registered guard.
-   *
-   * @param guard - navigation guard to add
-   * @returns a function that removes the registered guard
-   *
-   * @example
-   * ```js
-   * router.beforeResolve(to => {
-   *   if (to.meta.requiresAuth && !isAuthenticated) return false
-   * })
-   * ```
-   *
-   */
-  beforeResolve(guard: _NavigationGuardResolved): () => void
-
-  /**
-   * Add a navigation hook that is executed after every navigation. Returns a
-   * function that removes the registered hook.
-   *
-   * @param guard - navigation hook to add
-   * @returns a function that removes the registered hook
-   *
-   * @example
-   * ```js
-   * router.afterEach((to, from, failure) => {
-   *   if (isNavigationFailure(failure)) {
-   *     console.log('failed navigation', failure)
-   *   }
-   * })
-   * ```
-   */
-  afterEach(guard: NavigationHookAfter): () => void
-
-  /**
-   * Adds an error handler that is called every time a non caught error happens
-   * during navigation. This includes errors thrown synchronously and
-   * asynchronously, errors returned or passed to `next` in any navigation
-   * guard, and errors occurred when trying to resolve an async component that
-   * is required to render a route.
-   *
-   * @param handler - error handler to register
-   */
-  onError(handler: _ErrorListener): () => void
-
-  /**
    * Returns a Promise that resolves when the router has completed the initial
    * navigation, which means it has resolved all async enter hooks and async
    * components that are associated with the initial route. If the initial
@@ -645,6 +539,90 @@ export interface EXPERIMENTAL_Router
   // >
   extends EXPERIMENTAL_Router_Base<EXPERIMENTAL_RouteRecordNormalized_Matchable> {
   /**
+   * Current {@link EXPERIMENTAL_RouteLocationNormalized}
+   */
+  readonly currentRoute: ShallowRef<EXPERIMENTAL_RouteLocationNormalized>
+
+  /**
+   * Returns the {@link RouteLocation | normalized version} of a
+   * {@link RouteLocationRaw | route location}. Also includes an `href` property
+   * that includes any existing `base`. By default, the `currentLocation` used is
+   * `router.currentRoute` and should only be overridden in advanced use cases.
+   *
+   * @param to - Raw route location to resolve
+   * @param currentLocation - Optional current location to resolve against
+   */
+  resolve<Name extends keyof RouteMap = keyof RouteMap>(
+    to:
+      | EXPERIMENTAL_RouteLocationAsNamedTyped<RouteMap, Name>
+      | EXPERIMENTAL_RouteLocationAsRelativeTyped<RouteMap, Name>,
+    // NOTE: This version doesn't work probably because it infers the type too early
+    // | RouteLocationAsRelative<Name>
+    currentLocation?: EXPERIMENTAL_RouteLocationNormalized
+  ): EXPERIMENTAL_RouteLocationResolved<Name>
+  resolve(
+    // not having the overload produces errors in RouterLink calls to router.resolve()
+    to: RouteLocationAsString | RouteLocationAsRelative | RouteLocationAsPath,
+    currentLocation?: EXPERIMENTAL_RouteLocationNormalized
+  ): EXPERIMENTAL_RouteLocationResolved
+
+  /**
+   * Add a navigation guard that executes before any navigation. Returns a
+   * function that removes the registered guard.
+   *
+   * @param guard - navigation guard to add
+   */
+  beforeEach(guard: EXPERIMENTAL_NavigationGuard): () => void
+
+  /**
+   * Add a navigation guard that executes before navigation is about to be
+   * resolved. At this state all component have been fetched and other
+   * navigation guards have been successful. Returns a function that removes the
+   * registered guard.
+   *
+   * @param guard - navigation guard to add
+   * @returns a function that removes the registered guard
+   *
+   * @example
+   * ```js
+   * router.beforeResolve(to => {
+   *   if (to.meta.requiresAuth && !isAuthenticated) return false
+   * })
+   * ```
+   *
+   */
+  beforeResolve(guard: EXPERIMENTAL_NavigationGuard): () => void
+
+  /**
+   * Add a navigation hook that is executed after every navigation. Returns a
+   * function that removes the registered hook.
+   *
+   * @param guard - navigation hook to add
+   * @returns a function that removes the registered hook
+   *
+   * @example
+   * ```js
+   * router.afterEach((to, from, failure) => {
+   *   if (isNavigationFailure(failure)) {
+   *     console.log('failed navigation', failure)
+   *   }
+   * })
+   * ```
+   */
+  afterEach(guard: EXPERIMENTAL_NavigationHookAfter): () => void
+
+  /**
+   * Adds an error handler that is called every time a non caught error happens
+   * during navigation. This includes errors thrown synchronously and
+   * asynchronously, errors returned or passed to `next` in any navigation
+   * guard, and errors occurred when trying to resolve an async component that
+   * is required to render a route.
+   *
+   * @param handler - error handler to register
+   */
+  onError(handler: EXPERIMENTAL_ErrorListener): () => void
+
+  /**
    * Original options object passed to create the Router
    */
   readonly options: EXPERIMENTAL_RouterOptions
@@ -656,9 +634,19 @@ export interface EXPERIMENTAL_Router
    *
    * @internal
    */
-  _hmrReplaceResolver?: (
-    newResolver: EXPERIMENTAL_ResolverFixed<EXPERIMENTAL_RouteRecordNormalized_Matchable>
-  ) => void
+  _hmrReplaceResolver?: (newResolver: EXPERIMENTAL_RouterResolver) => void
+
+  /**
+   * Runs the `beforeRouteEnter()` guards after the lazy components of the
+   * entering records are loaded. Set by the Options API plugin.
+   *
+   * @internal
+   */
+  _enterGuards?: (
+    to: EXPERIMENTAL_RouteLocationNormalized,
+    from: EXPERIMENTAL_RouteLocationNormalized,
+    enteringRecords: EXPERIMENTAL_RouteRecordNormalized[]
+  ) => Promise<unknown>
 }
 
 /**
@@ -673,22 +661,14 @@ export interface EXPERIMENTAL_Router
 export function experimental_createRouter(
   options: EXPERIMENTAL_RouterOptions
 ): EXPERIMENTAL_Router {
-  let {
-    resolver,
-    // TODO: document that a custom parsing can be handled with a custom param that parses the whole query
-    // and adds a $query property to the params added at the root record, parent of all records
-    // parseQuery = originalParseQuery,
-    stringifyQuery = originalStringifyQuery,
-    history: routerHistory,
-  } = options
+  let { resolver, history: routerHistory } = options
 
-  const beforeGuards = useCallbacks<NavigationGuardWithThis<undefined>>()
-  const beforeResolveGuards = useCallbacks<NavigationGuardWithThis<undefined>>()
-  const afterGuards = useCallbacks<NavigationHookAfter>()
-  const currentRoute = shallowRef<RouteLocationNormalizedLoaded>(
-    START_LOCATION_NORMALIZED
-  )
-  let pendingLocation: RouteLocation = START_LOCATION_NORMALIZED
+  const beforeGuards = useCallbacks<EXPERIMENTAL_NavigationGuard>()
+  const beforeResolveGuards = useCallbacks<EXPERIMENTAL_NavigationGuard>()
+  const afterGuards = useCallbacks<EXPERIMENTAL_NavigationHookAfter>()
+  const currentRoute =
+    shallowRef<EXPERIMENTAL_RouteLocationNormalized>(START_LOCATION)
+  let pendingLocation: EXPERIMENTAL_RouteLocationNormalized = START_LOCATION
 
   // leave the scrollRestoration if no scrollBehavior is provided
   if (isBrowser && options.scrollBehavior) {
@@ -726,20 +706,30 @@ export function experimental_createRouter(
         relativeLocation: ResolverLocationAsRelative,
         currentLocation: ResolverLocationResolved<TRecord>,
       ]
-    | [resolvedLocation: RouteLocationResolved, currentLocation?: undefined]
+    | [
+        resolvedLocation: EXPERIMENTAL_RouteLocationResolved,
+        currentLocation?: undefined,
+      ]
 
   function resolve(
     ...[to, currentLocation]: _resolveArgs
-  ): RouteLocationResolved {
+  ): EXPERIMENTAL_RouteLocationResolved {
     if (
       __DEV__ &&
       !currentLocation &&
       typeof to === 'object' &&
       to.name == null &&
       to.path == null &&
-      currentRoute.value === START_LOCATION_NORMALIZED
+      currentRoute.value === START_LOCATION
     ) {
       diagnostics.VUE_ROUTER_R0130({ location: to })
+    }
+
+    // the router warns so it does not depend on the resolver, which may
+    // normalize the values before resolving. push() and replace() call
+    // resolve() so they warn exactly once.
+    if (__DEV__ && typeof to === 'object') {
+      warnNonArrayQueryValues(to.query)
     }
 
     const matchedRoute = resolver.resolve(
@@ -762,9 +752,6 @@ export function experimental_createRouter(
           )} resolved to "${href}". A resolved location cannot start with multiple slashes.`
         )
       }
-      if (!matchedRoute.matched.length) {
-        warn(`No match found for location with path "${to}"`)
-      }
     }
 
     // matchedRoute is always a new object
@@ -777,16 +764,14 @@ export function experimental_createRouter(
   }
 
   function checkCanceledNavigation(
-    to: RouteLocationNormalized,
-    from: RouteLocationNormalized
+    to: EXPERIMENTAL_RouteLocationNormalized,
+    from: EXPERIMENTAL_RouteLocationNormalized
   ): NavigationFailure | void {
     if (pendingLocation !== to) {
       return createRouterError<NavigationFailure>(
         ErrorTypes.NAVIGATION_CANCELLED,
-        {
-          from,
-          to,
-        }
+        // TODO(v6): failures are typed with the classic locations
+        { from, to } as never
       )
     }
   }
@@ -797,8 +782,8 @@ export function experimental_createRouter(
     pushWithRedirect(resolve(...args), true)
 
   function handleRedirectRecord(
-    to: RouteLocation,
-    from: RouteLocationNormalizedLoaded
+    to: EXPERIMENTAL_RouteLocationNormalized,
+    from: EXPERIMENTAL_RouteLocationNormalized
   ): RouteLocationRaw | void {
     const redirect = to.matched.at(-1)?.redirect
     if (redirect) {
@@ -821,12 +806,15 @@ export function experimental_createRouter(
   }
 
   function pushWithRedirect(
-    to: RouteLocationResolved,
+    to: EXPERIMENTAL_RouteLocationResolved,
     replace?: boolean,
-    redirectedFrom?: RouteLocation
+    redirectedFrom?: EXPERIMENTAL_RouteLocationNormalized
   ): Promise<NavigationFailure | void | undefined> {
     replace = to.replace ?? replace
     pendingLocation = to
+    if (__DEV__ && !to.matched.length) {
+      diagnostics.VUE_ROUTER_R0004({ location: to })
+    }
     const from = currentRoute.value
     const data: HistoryState | undefined = (to as RouteLocationOptions).state
     const force: boolean | undefined = (to as RouteLocationOptions).force
@@ -851,7 +839,7 @@ export function experimental_createRouter(
     }
 
     // if it was a redirect we already called `pushWithRedirect` above
-    const toLocation = to as RouteLocationNormalized
+    const toLocation: EXPERIMENTAL_RouteLocationNormalized = to
 
     toLocation.redirectedFrom = redirectedFrom
     let failure: NavigationFailure | void | undefined
@@ -859,10 +847,7 @@ export function experimental_createRouter(
     if (!force && isSameRouteLocation(stringifyQuery, from, to)) {
       failure = createRouterError<NavigationFailure>(
         ErrorTypes.NAVIGATION_DUPLICATED,
-        {
-          to: toLocation,
-          from,
-        }
+        { to: toLocation, from } as never
       )
       // trigger scroll to allow scrolling to the same anchor, without a
       // saved position since it's a push
@@ -933,19 +918,9 @@ export function experimental_createRouter(
           }
         } else {
           // if we fail we don't finalize the navigation
-          failure = finalizeNavigation(
-            toLocation as RouteLocationNormalizedLoaded,
-            from,
-            true,
-            replace,
-            data
-          )
+          failure = finalizeNavigation(toLocation, from, true, replace, data)
         }
-        triggerAfterEach(
-          toLocation as RouteLocationNormalizedLoaded,
-          from,
-          failure
-        )
+        triggerAfterEach(toLocation, from, failure)
         return failure
       })
   }
@@ -956,8 +931,8 @@ export function experimental_createRouter(
    * @param from
    */
   function checkCanceledNavigationAndReject(
-    to: RouteLocationNormalized,
-    from: RouteLocationNormalized
+    to: EXPERIMENTAL_RouteLocationNormalized,
+    from: EXPERIMENTAL_RouteLocationNormalized
   ): Promise<void> {
     const error = checkCanceledNavigation(to, from)
     return error ? Promise.reject(error) : Promise.resolve()
@@ -971,24 +946,16 @@ export function experimental_createRouter(
   // TODO: refactor the whole before guards by internally using router.beforeEach
 
   function navigate(
-    to: RouteLocationNormalized,
-    from: RouteLocationNormalizedLoaded
+    to: EXPERIMENTAL_RouteLocationNormalized,
+    from: EXPERIMENTAL_RouteLocationNormalized
   ): Promise<any> {
     let guards: Lazy<any>[]
 
     const [leavingRecords, updatingRecords, enteringRecords] =
       extractChangingRecords(to, from)
 
-    // all components here have been resolved once because we are leaving
-    guards = extractComponentsGuards(
-      leavingRecords.reverse(),
-      'beforeRouteLeave',
-      to,
-      from
-    )
-
-    // leavingRecords is already reversed
-    for (const record of leavingRecords) {
+    guards = []
+    for (const record of leavingRecords.reverse()) {
       record.leaveGuards.forEach(guard => {
         guards.push(guardToPromiseFn(guard, to, from))
       })
@@ -1016,14 +983,7 @@ export function experimental_createRouter(
           return runGuardQueue(guards)
         })
         .then(() => {
-          // check in components beforeRouteUpdate
-          guards = extractComponentsGuards(
-            updatingRecords,
-            'beforeRouteUpdate',
-            to,
-            from
-          )
-
+          guards = []
           for (const record of updatingRecords) {
             record.updateGuards.forEach(guard => {
               guards.push(guardToPromiseFn(guard, to, from))
@@ -1038,13 +998,19 @@ export function experimental_createRouter(
           // check the route beforeEnter
           guards = []
           for (const record of enteringRecords) {
+            // deprecated, not in the record types
+            const { beforeEnter } = record as {
+              beforeEnter?:
+                | EXPERIMENTAL_NavigationGuard
+                | EXPERIMENTAL_NavigationGuard[]
+            }
             // do not trigger beforeEnter on reused views
-            if (record.beforeEnter) {
-              if (isArray(record.beforeEnter)) {
-                for (const beforeEnter of record.beforeEnter)
-                  guards.push(guardToPromiseFn(beforeEnter, to, from))
+            if (beforeEnter) {
+              if (isArray(beforeEnter)) {
+                for (const guard of beforeEnter)
+                  guards.push(guardToPromiseFn(guard, to, from))
               } else {
-                guards.push(guardToPromiseFn(record.beforeEnter, to, from))
+                guards.push(guardToPromiseFn(beforeEnter, to, from))
               }
             }
           }
@@ -1054,24 +1020,15 @@ export function experimental_createRouter(
           return runGuardQueue(guards)
         })
         .then(() => {
-          // NOTE: at this point to.matched is normalized and does not contain any () => Promise<Component>
-
-          // clear existing enterCallbacks, these are added by extractComponentsGuards
-          if (__FEATURE_OPTIONS_API__) {
-            to.matched.forEach(record => (record.enterCallbacks = {}))
+          guards = loadRecordsComponents(enteringRecords)
+          // after the components are loaded
+          if (router._enterGuards) {
+            // loading can take a while
+            guards.push(canceledNavigationCheck)
+            guards.push(() => router._enterGuards!(to, from, enteringRecords))
           }
-
-          // check in-component beforeRouteEnter
-          guards = extractComponentsGuards(
-            enteringRecords,
-            'beforeRouteEnter',
-            to,
-            from,
-            runWithContext
-          )
           guards.push(canceledNavigationCheck)
 
-          // run the queue of per route beforeEnter guards
           return runGuardQueue(guards)
         })
         .then(() => {
@@ -1094,8 +1051,8 @@ export function experimental_createRouter(
   }
 
   function triggerAfterEach(
-    to: RouteLocationNormalizedLoaded,
-    from: RouteLocationNormalizedLoaded,
+    to: EXPERIMENTAL_RouteLocationNormalized,
+    from: EXPERIMENTAL_RouteLocationNormalized,
     failure?: NavigationFailure | void
   ): void {
     // navigation is confirmed, call afterGuards
@@ -1111,8 +1068,8 @@ export function experimental_createRouter(
    * - Calls the scrollBehavior
    */
   function finalizeNavigation(
-    toLocation: RouteLocationNormalizedLoaded,
-    from: RouteLocationNormalizedLoaded,
+    toLocation: EXPERIMENTAL_RouteLocationNormalized,
+    from: EXPERIMENTAL_RouteLocationNormalized,
     isPush: boolean,
     replace?: boolean,
     data?: HistoryState
@@ -1122,7 +1079,7 @@ export function experimental_createRouter(
     if (error) return error
 
     // only consider as push if it's not the first navigation
-    const isFirstNavigation = from === START_LOCATION_NORMALIZED
+    const isFirstNavigation = from === START_LOCATION
 
     // read before the url change invalidates it
     const savedPosition =
@@ -1153,7 +1110,7 @@ export function experimental_createRouter(
     removeHistoryListener = routerHistory.listen((to, _from, info) => {
       if (!router.listening) return
       // cannot be a redirect route because it was in history
-      const toLocation = resolve(to) as RouteLocationNormalized
+      const toLocation: EXPERIMENTAL_RouteLocationNormalized = resolve(to)
 
       // due to dynamic routing, and to hash history with manual navigation
       // (manually changing the url or calling history.hash = '#/somewhere'),
@@ -1259,7 +1216,7 @@ export function experimental_createRouter(
             failure ||
             finalizeNavigation(
               // after navigation, all matched components are resolved
-              toLocation as RouteLocationNormalizedLoaded,
+              toLocation,
               from,
               false
             )
@@ -1286,11 +1243,7 @@ export function experimental_createRouter(
             }
           }
 
-          triggerAfterEach(
-            toLocation as RouteLocationNormalizedLoaded,
-            from,
-            failure
-          )
+          triggerAfterEach(toLocation, from, failure)
         })
         // avoid warnings in the console about uncaught rejections, they are logged by triggerErrors
         .catch(noop)
@@ -1299,7 +1252,7 @@ export function experimental_createRouter(
 
   // Initialization and Errors
   let readyHandlers = useCallbacks<_OnReadyCallback>()
-  let errorListeners = useCallbacks<_ErrorListener>()
+  let errorListeners = useCallbacks<EXPERIMENTAL_ErrorListener>()
   let ready: boolean
 
   /**
@@ -1312,8 +1265,8 @@ export function experimental_createRouter(
    */
   function triggerError(
     error: any,
-    to: RouteLocationNormalized,
-    from: RouteLocationNormalizedLoaded
+    to: EXPERIMENTAL_RouteLocationNormalized,
+    from: EXPERIMENTAL_RouteLocationNormalized
   ): Promise<unknown> {
     markAsReady(error)
     const list = errorListeners.list()
@@ -1330,8 +1283,7 @@ export function experimental_createRouter(
   }
 
   function isReady(): Promise<void> {
-    if (ready && currentRoute.value !== START_LOCATION_NORMALIZED)
-      return Promise.resolve()
+    if (ready && currentRoute.value !== START_LOCATION) return Promise.resolve()
     return new Promise((resolve, reject) => {
       readyHandlers.add([resolve, reject])
     })
@@ -1359,8 +1311,8 @@ export function experimental_createRouter(
 
   // Scroll behavior
   function handleScroll(
-    to: RouteLocationNormalizedLoaded,
-    from: RouteLocationNormalizedLoaded,
+    to: EXPERIMENTAL_RouteLocationNormalized,
+    from: EXPERIMENTAL_RouteLocationNormalized,
     savedPosition?: _ScrollPositionNormalized | null | false
   ): // the return is not meant to be used
   Promise<unknown> {
@@ -1369,7 +1321,13 @@ export function experimental_createRouter(
 
     return (
       nextTick()
-        .then(() => scrollBehavior(to, from, savedPosition || null))
+        .then(() =>
+          scrollBehavior(
+            to as unknown as ClassicLocation,
+            from as unknown as ClassicLocation,
+            savedPosition || null
+          )
+        )
         // avoid scrollBehavior on old navigations
         .then(
           position =>
@@ -1414,13 +1372,6 @@ export function experimental_createRouter(
       // app.component('RouterLink', RouterLink)
       // app.component('RouterView', RouterView)
 
-      // @ts-expect-error: FIXME: refactor with new types once it's possible
-      app.config.globalProperties.$router = router
-      Object.defineProperty(app.config.globalProperties, '$route', {
-        enumerable: true,
-        get: () => unref(currentRoute),
-      })
-
       // this initial navigation is only necessary on client, on server it doesn't
       // make sense because it will create an extra unnecessary navigation and could
       // lead to problems
@@ -1429,7 +1380,7 @@ export function experimental_createRouter(
         // used for the initial navigation client side to avoid pushing
         // multiple times when the router is used in multiple apps
         !started &&
-        currentRoute.value === START_LOCATION_NORMALIZED
+        currentRoute.value === START_LOCATION
       ) {
         // see above
         started = true
@@ -1440,8 +1391,22 @@ export function experimental_createRouter(
 
       // @ts-expect-error: FIXME: refactor with new types once it's possible
       app.provide(routerKey, router)
-      app.provide(routeLocationKey, createReactiveRoute(currentRoute))
-      app.provide(routerViewLocationKey, currentRoute)
+      // TODO(v6): the injection keys are typed with the classic locations
+      app.provide(
+        routeLocationKey,
+        createReactiveRoute(currentRoute) as unknown as ClassicLocation
+      )
+      app.provide(
+        routerViewLocationKey,
+        currentRoute as unknown as ShallowRef<ClassicLocation>
+      )
+
+      // @ts-expect-error: $router is typed with the classic router
+      app.config.globalProperties.$router = router
+      Object.defineProperty(app.config.globalProperties, '$route', {
+        enumerable: true,
+        get: () => unref(currentRoute),
+      })
 
       installedApps.add(app)
       app.onUnmount(() => {
@@ -1449,10 +1414,10 @@ export function experimental_createRouter(
         // the router is not attached to an app anymore
         if (installedApps.size < 1) {
           // invalidate the current navigation
-          pendingLocation = START_LOCATION_NORMALIZED
+          pendingLocation = START_LOCATION
           removeHistoryListener && removeHistoryListener()
           removeHistoryListener = null
-          currentRoute.value = START_LOCATION_NORMALIZED
+          currentRoute.value = START_LOCATION
           started = false
           ready = false
         }
@@ -1476,7 +1441,7 @@ export function experimental_createRouter(
 
   if (__DEV__) {
     router._hmrReplaceResolver = newResolver => {
-      resolver = newResolver
+      options.resolver = resolver = newResolver
     }
   }
 

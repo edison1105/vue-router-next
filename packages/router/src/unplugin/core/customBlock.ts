@@ -12,6 +12,7 @@ export function getRouteBlock(
   content: string,
   options: ResolvedOptions
 ) {
+  if (!content.includes('<route')) return
   const parsedSFC = parseSFC(content, { pad: 'space' }).descriptor
   const blockStr = parsedSFC?.customBlocks.find(b => b.type === 'route')
 
@@ -44,10 +45,26 @@ export interface CustomRouteBlock extends Partial<
     /**
      * Declare query params for the route. The value is either a parser name
      * or an options object with `parser`, `format`, `default`, and `required`.
+     * The `$parsers` key lists query parsers that read the whole query.
      */
-    query?: Record<string, string | CustomRouteBlockQueryParamOptions>
+    query?: CustomRouteBlockQueryParams
   }
 }
+
+/**
+ * Key of `params.query` that lists query parsers.
+ */
+export const QUERY_PARSERS_KEY = '$parsers'
+
+/**
+ * Query params of a {@link CustomRouteBlock}. The `$parsers` key holds the
+ * names of query parsers, in order.
+ */
+export type CustomRouteBlockQueryParams<
+  TOptions = CustomRouteBlockQueryParamOptions,
+> = {
+  $parsers?: string[]
+} & Record<string, string | string[] | TOptions>
 
 export interface CustomRouteBlockPathParamOptions {
   parser?: string | null

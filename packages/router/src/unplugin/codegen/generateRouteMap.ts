@@ -1,7 +1,10 @@
 import type { TreeNode, TreeNodeNamed } from '../core/tree'
-import type { ResolvedOptions } from '../options'
-import type { ParamParsersMap } from './generateParamParsers'
-import { generateParamsTypes } from './generateParamParsers'
+import type { ParamParserRegistry } from './generateParamParsers'
+import {
+  generateParamsTypes,
+  getParserEntry,
+  getQueryParserTypeName,
+} from './generateParamParsers'
 import {
   EXPERIMENTAL_generateRouteParams,
   generateRouteParams,
@@ -9,77 +12,79 @@ import {
 } from './generateRouteParams'
 import { pad, formatMultilineUnion, toStringLiteral } from '../utils'
 
+/**
+ * @param paramParsers - enables the types of parsers, query params, and hash
+ * params. Without it, only path params have types.
+ */
 export function generateRouteNamedMap(
   node: TreeNode,
-  options: ResolvedOptions,
-  paramParsersMap: ParamParsersMap
+  paramParsers?: ParamParserRegistry
 ): string {
   if (node.isRoot()) {
     return `export interface RouteNamedMap {
 ${node
   .getChildrenSorted()
-  .map(n => generateRouteNamedMap(n, options, paramParsersMap))
+  .map(n => generateRouteNamedMap(n, paramParsers))
   .join('')}}`
   }
 
   return (
-    // if the node has a filePath, it's a component, it has a routeName and it should be referenced in the RouteNamedMap
-    // otherwise it should be skipped to avoid navigating to a route that doesn't render anything
-    (node.value.components.size && node.isNamed()
+    // only routes with a component and a name: `''` is no name, like `false`
+    (node.hasComponents && node.isNamed()
       ? pad(
           2,
-          `${toStringLiteral(node.name)}: ${generateRouteRecordInfo(node, options, paramParsersMap)},\n`
+          `${toStringLiteral(node.name)}: ${generateRouteRecordInfo(node, paramParsers)},\n`
         )
       : '') +
     (node.children.size > 0
       ? node
           .getChildrenSorted()
-          .map(n => generateRouteNamedMap(n, options, paramParsersMap))
+          .map(n => generateRouteNamedMap(n, paramParsers))
           .join('\n')
       : '')
   )
 }
 
-// TODO: split into two functions, one for the experimental version and one for the non-experimental version, to avoid the if/else branching
-// and put the if/else branching in the caller function
-
 export function generateRouteRecordInfo(
   node: TreeNodeNamed,
-  options: ResolvedOptions,
-  paramParsersMap: ParamParsersMap
+  paramParsers?: ParamParserRegistry
 ): string {
   // only the experimental version handles query params and param parsers, the
   // other one only handles path params. Both normalize once so unnamed params
   // are reported once per route instead of once per generated type
-  const params = options.experimental.paramParsers
-    ? normalizeParamsForTypes(node, node.params)
-    : []
-  const pathParams = options.experimental.paramParsers
-    ? []
-    : normalizeParamsForTypes(node, node.pathParams)
-  const paramParsers: Array<string | null> = options.experimental.paramParsers
-    ? generateParamsTypes(params, paramParsersMap)
-    : []
+  let paramsTypes: [raw: string, normalized: string]
+  if (paramParsers) {
+    const params = normalizeParamsForTypes(node, node.params)
+    const types = generateParamsTypes(params, paramParsers)
+    const queryParsers = node.queryParsers
+      .filter(parser => getParserEntry(parser, paramParsers))
+      .map(({ parser }) => getQueryParserTypeName(parser))
+    const generateParamsType = (isLoose: boolean) => {
+      const extract = isLoose
+        ? '_ExtractQueryParserParamsRaw'
+        : '_ExtractQueryParserParams'
+      const parts = queryParsers.map(type => `${extract}<${type}>`)
+      // the empty params type is only needed without query parsers
+      if (params.length || !parts.length) {
+        parts.unshift(
+          EXPERIMENTAL_generateRouteParams(params, types, isLoose, paramParsers)
+        )
+      }
+      return parts.join(' & ')
+    }
+    paramsTypes = [generateParamsType(true), generateParamsType(false)]
+  } else {
+    const pathParams = normalizeParamsForTypes(node, node.pathParams)
+    paramsTypes = [
+      generateRouteParams(pathParams, true),
+      generateRouteParams(pathParams, false),
+    ]
+  }
 
   const typeParams = [
     toStringLiteral(node.name),
     toStringLiteral(node.fullPath),
-    options.experimental.paramParsers
-      ? EXPERIMENTAL_generateRouteParams(
-          params,
-          paramParsers,
-          true,
-          paramParsersMap
-        )
-      : generateRouteParams(pathParams, true),
-    options.experimental.paramParsers
-      ? EXPERIMENTAL_generateRouteParams(
-          params,
-          paramParsers,
-          false,
-          paramParsersMap
-        )
-      : generateRouteParams(pathParams, false),
+    ...paramsTypes,
   ]
 
   const childRouteNames: string[] =
@@ -88,7 +93,8 @@ export function generateRouteRecordInfo(
         Array.from(node.getChildrenDeep())
           // skip routes that are not added to the types
           .reduce<string[]>((acc, childRoute) => {
-            if (childRoute.value.components.size && childRoute.isNamed()) {
+            // only routes with a component and a name: `''` is no name, like `false`
+            if (childRoute.hasComponents && childRoute.isNamed()) {
               acc.push(childRoute.name)
             }
             return acc

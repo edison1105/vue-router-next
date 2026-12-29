@@ -122,28 +122,35 @@ export function mergeRouteRecord(
 /**
  * Merges the `definePage()` data of each view into a route record of the
  * experimental router. The `meta` of all pages is merged and the `props` of a
- * page only apply to its view. Expects `name`, `path`, `alias`, and `params`
- * to be removed at build time.
+ * page only apply to its view. A static `props` of a view wins. Expects
+ * `name`, `path`, `alias`, `params`, and a literal `props` to be removed at
+ * build time.
  *
  * @internal
  *
- * @param record - route record generated from the file structure, without `props`
+ * @param record - route record generated from the file structure
  * @param pages - `definePage()` data, indexed by view name
+ * @param edits - `meta` and `props` set at build time, e.g. in `extendRoute()`. They are merged last so they always win.
  * @returns the merged route record
  */
 export function mergeRouteRecordViews<TRecord extends object>(
   record: TRecord,
-  pages: Record<string, DefinePage>
+  pages: Record<string, DefinePage>,
+  edits?: Pick<DefinePage, 'meta' | 'props'>
 ): TRecord {
   const r = record as { meta?: object; props?: Record<string, unknown> }
   const meta = assign({}, r.meta)
-  const props: Record<string, unknown> = {}
+  // static props (e.g. set in extendRoute()) win
+  // no prototype: views like `constructor` must not read inherited values
+  const props: Record<string, unknown> = assign(Object.create(null), r.props)
   for (const view in pages) {
     const page = pages[view]!
     assign(r, page)
     assign(meta, page.meta)
-    props[view] = page.props
+    props[view] ??= page.props
   }
+  // build-time edits always win over the `definePage()` values
+  assign(meta, edits?.meta)
   r.meta = meta
   r.props = props
   return record
@@ -207,9 +214,11 @@ export interface DefinePage<
     }
 
     /**
-     * Parameters extracted from the query.
+     * Parameters extracted from the query. `$parsers` lists query parsers
+     * defined with `defineQueryParser()`, in order. Each one reads the whole
+     * query and adds its params.
      */
-    query?: Record<string, DefinePageQueryParamOptionsAny | ParamParserType>
+    query?: DefinePageQueryParams
 
     /**
      * One parameter extracted from the hash content, without the leading `#`.
@@ -276,6 +285,34 @@ export type ParamParserTypeOf<Name extends ParamParserType> =
     : unknown
 
 /**
+ * Query parsers generated from the files of the `params/` folder that use
+ * `defineQueryParser()`. Each entry is shaped `{ parser: QueryParser }`.
+ *
+ * @internal
+ */
+export type QueryParsers = TypesConfig extends { _QueryParsers: infer P }
+  ? P
+  : {}
+
+/**
+ * Union of the names of all query parsers.
+ */
+export type QueryParserName = keyof QueryParsers & string
+
+/**
+ * The `params.query` object of `definePage()`.
+ */
+export type DefinePageQueryParams = {
+  /**
+   * Query parsers that read the whole query, in order.
+   */
+  $parsers?: QueryParserName[]
+} & Record<
+  string,
+  DefinePageQueryParamOptionsAny | ParamParserType | QueryParserName[]
+>
+
+/**
  * Configures how to extract a route param from the path.
  */
 export interface DefinePagePathParamOptions {
@@ -335,7 +372,7 @@ export type DefinePageQueryParamOptions<
   /**
    * How to format the query parameter value.
    *
-   * - 'value' - keep the first value only and pass that to parser
+   * - 'value' - keep the last value only and pass that to parser
    * - 'array' - keep all values (even one or none) as an array and pass that to parser
    *
    * @default 'value'

@@ -24,6 +24,12 @@ import type { RouteRecordRaw } from '../../types'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from '../../navigationGuards'
 import { viewDepthKey } from '../../injectionSymbols'
 import { onRouteRendered } from '../on-route-rendered'
+import {
+  createFixedResolver,
+  experimental_createRouter,
+  MatcherPatternPathStatic,
+  normalizeRouteRecord,
+} from '../index'
 import { RouterLink } from './RouterLink'
 import { RouterView } from './RouterView'
 import { compileVapor } from '../../tests/vapor'
@@ -257,6 +263,37 @@ describe('Vapor RouterView', () => {
     expect(leave.mock.contexts[0]).toMatchObject({ msg: 'hi' })
   })
 
+  it('renders VDOM route components of the experimental router', async () => {
+    const leave = vi.fn()
+    const page = (name: string) =>
+      normalizeRouteRecord({
+        name,
+        path: new MatcherPatternPathStatic(`/${name}`),
+        components: {
+          default: defineComponent({
+            setup: () => onBeforeRouteLeave(leave),
+            render: () => h('p', name),
+          }),
+        },
+      })
+    const router = experimental_createRouter({
+      history: createMemoryHistory(),
+      resolver: createFixedResolver([page('a'), page('b')]),
+    })
+    app = createVaporApp(
+      defineVaporComponent({ render: compileVapor('<RouterView />') })
+    )
+    app.use(vaporInteropPlugin).use(router)
+    app.component('RouterView', RouterView)
+    app.mount(host)
+    await router.push('/a')
+    await nextTick()
+    await router.push('/b')
+    await nextTick()
+    expect(dom()).toBe('b')
+    expect(leave).toHaveBeenCalledTimes(1)
+  })
+
   describe('guards', () => {
     it('does not call option guards of Vapor route components', async () => {
       const enter = vi.fn()
@@ -361,6 +398,33 @@ describe('Vapor RouterView', () => {
       await go('/a')
       await go('/b')
       expect(leave).toHaveBeenCalledTimes(2)
+      expect(setups).toBe(2)
+    })
+
+    it('creates a new view when its key changes during the creation flush', async () => {
+      let setups = 0
+      const viewKey = ref(0)
+      let keyChanged = false
+      const A = page('A', undefined, () => {
+        setups++
+        onMounted(() => {
+          // change the key before the creation flush is over
+          if (!keyChanged) {
+            keyChanged = true
+            viewKey.value++
+          }
+        })
+      })
+      const { go } = await setup(
+        [{ path: '/a', component: A }],
+        `<RouterView v-slot="{ Component }">
+          <component v-if="Component" :is="Component" :key="viewKey" />
+        </RouterView>`,
+        () => ({ viewKey })
+      )
+      await go('/a')
+      expect(dom()).toBe('A /a')
+      // the keyed branch change must not reuse the mounted view
       expect(setups).toBe(2)
     })
 

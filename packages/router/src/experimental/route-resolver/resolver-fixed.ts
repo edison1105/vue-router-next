@@ -1,7 +1,6 @@
 import {
   experimental_normalizeQuery as normalizeQuery,
   experimental_parseQuery as parseQuery,
-  warnNonArrayQueryValues,
 } from '../query'
 import { stringifyQuery } from '../../query'
 import {
@@ -9,7 +8,8 @@ import {
   experimental_stringifyURL as stringifyURL,
 } from '../location'
 import { encodeHash } from '../encoding'
-import { type LocationNormalized, resolveRelativePath } from '../../location'
+import { resolveRelativePath } from '../../location'
+import type { LocationNormalized } from '../location'
 import type {
   MatcherPatternPath,
   MatcherPatternHash,
@@ -27,7 +27,6 @@ import type {
 } from './resolver-abstract'
 import { NO_MATCH_LOCATION } from './resolver-abstract'
 import type { MatcherPatternQuery } from './matchers/matcher-pattern-query'
-import { warn } from '../../warning'
 import { diagnostics } from '../../diagnostics'
 import { assign } from '../../utils'
 import { MatchMiss, miss } from './matchers/errors'
@@ -154,6 +153,28 @@ export function createFixedResolver<
     }
   }
 
+  return {
+    resolve: createResolve(records, recordMap),
+    getRoutes: () => records,
+    getRoute: name => recordMap.get(name),
+  }
+}
+
+/**
+ * Creates the `resolve()` function of a resolver. `records` and `recordMap`
+ * are read on each call so a dynamic resolver can mutate them.
+ *
+ * @internal
+ *
+ * @param records - ordered records to match against
+ * @param recordMap - original (non alias) records by name
+ */
+export function createResolve<
+  TRecord extends EXPERIMENTAL_ResolverRecord_Matchable,
+>(
+  records: TRecord[],
+  recordMap: Map<RecordName, TRecord>
+): EXPERIMENTAL_Resolver_Base<TRecord>['resolve'] {
   // NOTE: because of the overloads for `resolve`, we need to manually type the arguments
   type _resolveArgs =
     | [absoluteLocation: `/${string}`, currentLocation?: undefined]
@@ -225,10 +246,6 @@ export function createFixedResolver<
   function resolve(
     ...[to, currentLocation]: _resolveArgs
   ): ResolverLocationResolved<TRecord> {
-    if (__DEV__ && typeof to === 'object') {
-      warnNonArrayQueryValues(to.query)
-    }
-
     // named location, e.g. { name: 'foo', params }
     // or relative location (second argument is current location)
     if (typeof to === 'object' && (to.name || to.path == null)) {
@@ -266,10 +283,18 @@ export function createFixedResolver<
           throw new Error(`Record "${String(name)}" not found`)
         }
 
+        // the current route was replaced without a new navigation
+        const registered = recordMap.get(name)
+        if (
+          !to.name &&
+          record !== registered &&
+          record.aliasOf !== registered
+        ) {
+          diagnostics.VUE_ROUTER_R0132({ name: String(name) })
+        }
+
         if (typeof to === 'object' && to.hash && !to.hash.startsWith('#')) {
-          warn(
-            `A "hash" should always start with the character "#". Replace "${to.hash}" with "#${to.hash}".`
-          )
+          diagnostics.VUE_ROUTER_R0007({ hash: to.hash })
         }
       }
 
@@ -285,7 +310,7 @@ export function createFixedResolver<
       )
       let matched = buildMatched(record)
       // parser.set() can return non array values
-      // raw `to.query` so an `undefined` value removes the inherited key
+      // raw `to.query` so a nullish value removes the inherited key
       const query = normalizeQuery(
         assign(
           {
@@ -394,9 +419,5 @@ export function createFixedResolver<
     }
   }
 
-  return {
-    resolve,
-    getRoutes: () => records,
-    getRoute: name => recordMap.get(name),
-  }
+  return resolve
 }

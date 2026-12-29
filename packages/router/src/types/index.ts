@@ -12,6 +12,8 @@ import type {
 } from '../typed-routes'
 import type { _Awaitable } from './utils'
 import type { UseDataLoader, DataLoaderPlugin } from '../experimental'
+import type { LocationQuery as EXPERIMENTAL_LocationQuery } from '../experimental/query'
+import type { TypesConfig } from '../config'
 import type {
   LOADER_SET_KEY,
   ABORT_CONTROLLER_KEY,
@@ -161,6 +163,31 @@ export interface RouteLocationMatched extends RouteRecordNormalized {
   components: Record<string, RouteComponent> | null | undefined
 }
 
+// TODO(v6): remove with the classic router, keep `Experimental`
+/**
+ * `Experimental` when `TypesConfig['Router']` is an experimental router (it has
+ * no `addRoute()`), `Classic` otherwise. Makes the public types match the
+ * router of the app.
+ *
+ * @internal
+ */
+export type _IfExperimentalRouter<Experimental, Classic> =
+  TypesConfig extends Record<'Router', infer R>
+    ? R extends { addRoute: unknown }
+      ? Classic
+      : Experimental
+    : Classic
+
+/**
+ * Query of normalized route locations.
+ *
+ * @internal
+ */
+export type _LocationQueryNormalized = _IfExperimentalRouter<
+  EXPERIMENTAL_LocationQuery,
+  LocationQuery
+>
+
 /**
  * Base properties for a normalized route location.
  *
@@ -178,7 +205,7 @@ export interface _RouteLocationBase extends Pick<
   /**
    * Object representation of the `search` property of the current location.
    */
-  query: LocationQuery
+  query: _LocationQueryNormalized
   /**
    * Hash of the current location. If present, starts with a `#`.
    */

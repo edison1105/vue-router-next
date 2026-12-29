@@ -55,6 +55,11 @@ export const diagnostics = /*#__PURE__*/ defineDiagnostics({
         `route alias array must only contain string literals. Found "${p.found}" in file "${p.filename}".`,
       fix: 'Only use string literals inside the route `alias` array.',
     },
+    VUE_ROUTER_B0040: {
+      why: (p: { filename: string }) =>
+        `Unsupported dynamic property in definePage() in file "${p.filename}": spreads and non-literal computed keys are ignored.`,
+      fix: 'Use explicit static keys instead of spreads or computed keys so definePage() can be read at build time.',
+    },
     VUE_ROUTER_B0020: {
       why: (p: { filename: string }) =>
         `duplicate definePage() call in file "${p.filename}". Only the first one is used, the rest are ignored.`,
@@ -66,6 +71,33 @@ export const diagnostics = /*#__PURE__*/ defineDiagnostics({
       why: (p: { ext: string }) =>
         `Invalid extension "${p.ext}". Extensions must start with a dot.`,
       fix: 'Prefix the extension with a dot, e.g. ".vue".',
+    },
+
+    // --- core/extendRoutes.ts ---
+    VUE_ROUTER_B0039: {
+      why: (p: { key: string; filePath: string }) =>
+        `route.meta["${p.key}"] is read at build time, but its value in the definePage() of "${p.filePath}" only exists at runtime.`,
+      fix: 'Use a literal value (string, number, boolean, null, or an array or object of them), or set it with extendRoute().',
+    },
+    VUE_ROUTER_B0034: {
+      why: (p: { routePath: string; fullPath: string }) =>
+        `insertFile("${p.routePath}") received an absolute path, but it must be relative to "${p.fullPath}".`,
+      fix: (p: { routePath: string }) =>
+        `Remove the leading "/" from "${p.routePath}".`,
+    },
+    VUE_ROUTER_B0035: {
+      why: (p: { routePath: string }) =>
+        `Cannot use "${p.routePath}" at the root of the routes folder: the root is not a route and cannot have a parent component.`,
+      fix: 'Move the file into a route folder (e.g. "admin/_parent.vue") or a group folder (e.g. "(group)/_parent.vue").',
+    },
+    VUE_ROUTER_B0037: {
+      why: (p: {
+        paramName: string
+        paramType: 'query' | 'hash'
+        fullPath: string
+      }) =>
+        `The default value of the ${p.paramType} param "${p.paramName}" in route "${p.fullPath}" must be JSON serializable.`,
+      fix: 'Use a string, number, boolean, null, array, or plain object as the default value.',
     },
 
     // --- core/treeNodeValue.ts ---
@@ -127,6 +159,16 @@ export const diagnostics = /*#__PURE__*/ defineDiagnostics({
       why: (p: { segment: string }) => `Empty param name in "${p.segment}".`,
       fix: 'Give the param a name with letters (a-z, A-Z), digits (0-9), and "_", e.g. "[id]".',
     },
+    VUE_ROUTER_B0029: {
+      why: (p: { paramName: string; segment: string }) =>
+        `Repeatable param "${p.paramName}" in "${p.segment}" is not a whole path segment. This is not supported.`,
+      fix: 'Put the repeatable param in its own segment, e.g. "users/[ids]+" or "users.[ids]+".',
+    },
+    VUE_ROUTER_B0041: {
+      why: (p: { paramName: string; segment: string }) =>
+        `\`params.path\` declares "${p.paramName}", but it is not a param of "${p.segment}". It is ignored.`,
+      fix: 'Check the param name. Declare the param of a folder in the `_parent.vue` file of the folder, and the param of a parent page in that page.',
+    },
 
     // --- core/customBlock.ts ---
     VUE_ROUTER_B0012: {
@@ -171,6 +213,13 @@ export const diagnostics = /*#__PURE__*/ defineDiagnostics({
       fix: 'Define the param parser or use one of the native parsers.',
     },
 
+    // --- codegen/compilePathMatcher.ts ---
+    VUE_ROUTER_B0031: {
+      why: (p: { parser: string; path: string }) =>
+        `Custom param parser "${p.parser}" in "${p.path}" needs the \`paramParsers\` option of compile...Matcher() functions. The param has no parser.`,
+      fix: 'Pass the custom parsers in the `paramParsers` option or use a native parser (int, bool).',
+    },
+
     // --- codegen/generateRouteResolver.ts ---
     VUE_ROUTER_B0026: {
       why: (p: { path: string; filePath: string; childFilePaths: string }) =>
@@ -178,8 +227,44 @@ export const diagnostics = /*#__PURE__*/ defineDiagnostics({
       fix: (p: { group: string }) =>
         `Rename the group file to "${p.group}/_parent.vue" so only its children are matched.`,
     },
+    VUE_ROUTER_B0038: {
+      why: (p: { path: string }) =>
+        `The route "${p.path}" has a \`props\` that is not \`true\` or \`false\`. It is ignored.`,
+      fix: 'Use a `props` function or object in definePage(), or set `props` to `true` or `false`.',
+    },
+
+    // --- codegen/generateReplacedFilesWarnings.ts ---
+    VUE_ROUTER_B0032: {
+      why: (p: { fullPath: string; replaced: string }) =>
+        `Conflicting files found for route "${p.fullPath}". Another file replaces ${p.replaced} in the same route, so it is never used.`,
+      fix: (p: { replaced: string; hint?: string }) =>
+        [`Remove ${p.replaced}.`, p.hint].filter(Boolean).join(' '),
+      docs: 'https://router.vuejs.org/errors/vue_router_b0032',
+    },
+    VUE_ROUTER_B0036: {
+      why: (p: { files: string; path: string }) =>
+        `Files ${p.files} create pages at the same URL "${p.path}", so only one of them is matched.`,
+      fix: 'Rename or move one of the files, or give one of them a different path with definePage().',
+    },
+    VUE_ROUTER_B0033: {
+      why: (p: { file: string }) =>
+        `The explicit "@default" view suffix in "${p.file}" is deprecated because the default view is already implied by the file name.`,
+      fix: 'Remove the "@default" suffix from the file name.',
+      docs: 'https://router.vuejs.org/errors/vue_router_b0033',
+    },
+
+    // --- index.ts ---
+    VUE_ROUTER_B0030: {
+      why: '`caseSensitive` will default to `true` in the next major.',
+      fix: 'Set `caseSensitive` to silence this warning.',
+    },
 
     // --- core/treeNodeValue.ts ---
+    VUE_ROUTER_B0042: {
+      why: (p: { paramName: string; segment: string }) =>
+        `The query param "${p.paramName}" in "${p.segment}" has a list of query parsers. Only \`$parsers\` takes a list. It is ignored.`,
+      fix: 'Move the query parsers to `$parsers`, or give the param a parser name or an options object.',
+    },
     VUE_ROUTER_B0022: {
       why: (p: {
         segment: string

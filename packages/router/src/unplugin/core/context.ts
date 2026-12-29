@@ -1,46 +1,42 @@
 import type { ResolvedOptions } from '../options'
 import type { TreeNode } from './tree'
-import { PrefixTree } from './tree'
+import { RouteTree } from './tree'
 import { promises as fs } from 'node:fs'
 import { asRoutePath, ImportsMap, logTree, throttle } from './utils'
-import { generateRouteNamedMap } from '../codegen/generateRouteMap'
-import { generateRouteFileInfoMap } from '../codegen/generateRouteFileInfoMap'
-import { MODULE_ROUTES_PATH } from './moduleConstants'
 import { generateRouteRecords } from '../codegen/generateRouteRecords'
 import { glob } from 'tinyglobby'
 import { dirname, parse as parsePathe, relative, resolve } from 'pathe'
 import type { ServerContext } from '../options'
 import { getRouteBlock } from './customBlock'
-import type { HandlerContext } from './RoutesFolderWatcher'
+import type { FolderWatcherHandle, HandlerContext } from './RoutesFolderWatcher'
 import {
   RoutesFolderWatcher,
+  createFolderWatcher,
   resolveFolderOptions,
 } from './RoutesFolderWatcher'
-import { generateDTS as _generateDTS } from '../codegen/generateDTS'
-import { definePageTransform, extractDefinePageInfo } from './definePage'
-import { EditableTreeNode } from './extendRoutes'
-import { toStringLiteral, ts } from '../utils'
-import { generateRouteResolver } from '../codegen/generateRouteResolver'
-import { generateDuplicatedRoutesWarnings } from '../codegen/generateDuplicateRoutesWarnings'
-import { generateAliasWarnings } from '../codegen/generateAliasWarnings'
-import { type FSWatcher, watch as fsWatch } from 'chokidar'
-import type { ParamParsersMap } from '../codegen/generateParamParsers'
+import { generateRouteTypes } from '../codegen/generateDTS'
 import {
-  generateParamParsersTypesDeclarations,
-  generateCustomParamParsersList,
+  definePageTransform,
+  extractDefinePageInfo,
+  MACRO_DEFINE_PAGE_QUERY,
+} from './definePage'
+import { EditableTreeNode } from './extendRoutes'
+import { ts } from '../utils'
+import { generateResolverModule } from '../codegen/generateResolverModule'
+import {
+  generateReplacedFilesWarnings,
+  warnDeprecatedDefaultViews,
+  warnUnknownPathParams,
+  warnReplacedFiles,
+  warnSameUrlPages,
+} from '../codegen/generateReplacedFilesWarnings'
+import type { ParamParserRegistry } from '../codegen/generateParamParsers'
+import {
   scanParamParserFiles,
-  warnMissingParamParsers,
-  collectMissingParamParsers,
   addParamParserToMap,
+  warnMissingParamParsers,
 } from '../codegen/generateParamParsers'
 import picomatch from 'picomatch'
-
-function rendersFile(node: TreeNode, filePath: string) {
-  for (const component of node.value.components.values()) {
-    if (component === filePath) return true
-  }
-  return false
-}
 
 export function createRoutesContext(options: ResolvedOptions) {
   const { dts: preferDTS, root, routesFolder } = options
@@ -52,8 +48,8 @@ export function createRoutesContext(options: ResolvedOptions) {
         : resolve(root, preferDTS)
   const dtsDir = dts ? dirname(dts) : root
 
-  const routeTree = new PrefixTree(options)
-  const editableRoutes = new EditableTreeNode(routeTree)
+  const routeTree = new RouteTree(options)
+  const editableRoutes = new EditableTreeNode(routeTree.root)
 
   const logger = new Proxy(console, {
     get(target, prop) {
@@ -66,8 +62,8 @@ export function createRoutesContext(options: ResolvedOptions) {
   })
 
   // populated by the initial scan pages
-  const watchers: Array<FSWatcher | RoutesFolderWatcher> = []
-  const paramParsersMap: ParamParsersMap = new Map()
+  const watchers: Array<FolderWatcherHandle | RoutesFolderWatcher> = []
+  const paramParsersMap: ParamParserRegistry = new Map()
 
   async function scanPages(startWatchers = true) {
     if (options.extensions.length < 1) {
@@ -82,8 +78,7 @@ export function createRoutesContext(options: ResolvedOptions) {
     }
 
     // start from scratch to drop pages removed since the last scan
-    routeTree.children.clear()
-    routeTree.map.clear()
+    routeTree.clear()
     paramParsersMap.clear()
 
     const paramParsersInclude = options.experimental.paramParsers?.include ?? []
@@ -95,13 +90,17 @@ export function createRoutesContext(options: ResolvedOptions) {
       ? picomatch(paramParsersInclude)
       : () => false
 
+    const watcher = startWatchers ? server?.watcher : undefined
+
     // get the initial list of pages
     await Promise.all([
       ...routesFolder
         .map(folder => resolveFolderOptions(options, folder))
         .map(folder => {
-          if (startWatchers) {
-            watchers.push(setupWatcher(new RoutesFolderWatcher(folder)))
+          if (watcher) {
+            watchers.push(
+              setupWatcher(new RoutesFolderWatcher(folder, watcher))
+            )
           }
 
           // the ignore option must be relative to cwd or absolute
@@ -131,26 +130,16 @@ export function createRoutesContext(options: ResolvedOptions) {
           )
         }),
       ...(options.experimental.paramParsers?.dir.map(folder => {
-        if (startWatchers) {
+        if (watcher) {
           watchers.push(
             setupParamParserWatcher(
-              fsWatch('.', {
-                cwd: folder,
-                ignoreInitial: true,
-                ignorePermissionErrors: true,
-                ignored: (filePath, stats) => {
-                  // let folders pass, they are ignored by the glob pattern
-                  if (!stats || stats.isDirectory()) {
-                    return false
-                  }
-
-                  const fileName = relative(folder, filePath)
-                  return (
-                    !isParamParserIncluded(fileName) ||
-                    isParamParserExcluded(fileName)
-                  )
-                },
-              }),
+              createFolderWatcher(
+                folder,
+                fileName =>
+                  isParamParserIncluded(fileName) &&
+                  !isParamParserExcluded(fileName),
+                watcher
+              ),
               folder
             )
           )
@@ -163,7 +152,7 @@ export function createRoutesContext(options: ResolvedOptions) {
         ).then(async paramParserFiles => {
           await Promise.all(
             paramParserFiles.map(file =>
-              addParamParserToMap(file, folder, dtsDir, paramParsersMap)
+              addParamParserToMap(file, folder, paramParsersMap)
             )
           )
           logger.log(
@@ -183,25 +172,7 @@ export function createRoutesContext(options: ResolvedOptions) {
   }
 
   /**
-   * Names of the params of the routes that render `filePath`: its routes and
-   * their children.
-   */
-  function getRoutePropNames(filePath: string): string[] {
-    const names = new Set<string>()
-    for (const node of routeTree.getChildrenDeep()) {
-      if (!rendersFile(node, filePath)) continue
-      for (const route of [node, ...node.getChildrenDeep()]) {
-        for (const param of route.params) {
-          names.add(param.paramName)
-        }
-      }
-    }
-    return Array.from(names)
-  }
-
-  /**
-   * Joined prop names declared by the last transform of each page with
-   * `definePage({ props: true })`.
+   * Joined prop names declared by the last transform of each page.
    */
   const declaredRoutePropNames = new Map<string, string>()
 
@@ -212,7 +183,7 @@ export function createRoutesContext(options: ResolvedOptions) {
    */
   function invalidateStaleRouteProps() {
     for (const [filePath, declaredNames] of declaredRoutePropNames) {
-      const names = getRoutePropNames(filePath).join()
+      const names = routeTree.getPropParamNames(filePath).join()
       if (names !== declaredNames) {
         declaredRoutePropNames.set(filePath, names)
         server?.invalidatePage(filePath)
@@ -224,9 +195,16 @@ export function createRoutesContext(options: ResolvedOptions) {
     const content = await fs.readFile(filePath, 'utf8')
     // TODO: track if it changed and to not always trigger HMR
     const definedPageInfo = extractDefinePageInfo(content, filePath)
+    const {
+      meta: definePageMeta,
+      runtimeMetaKeys,
+      hasRemainingProperties,
+      ...definePageOverrides
+    } = definedPageInfo ?? {}
     node.setDefinePageImport(
       filePath,
-      definedPageInfo?.hasRemainingProperties ?? false
+      hasRemainingProperties ?? false,
+      runtimeMetaKeys
     )
     // TODO: track if it changed and if generateRoutes should be called again
     const routeBlock = getRouteBlock(filePath, content, options)
@@ -235,8 +213,10 @@ export function createRoutesContext(options: ResolvedOptions) {
 
     node.setCustomRouteBlock(filePath, {
       ...routeBlock,
-      ...definedPageInfo,
+      ...definePageOverrides,
     })
+    // like at runtime, `definePage()` meta wins over the `<route>` block
+    node.setDefinePageMeta(filePath, definePageMeta)
 
     server?.invalidatePage(filePath)
   }
@@ -278,15 +258,15 @@ export function createRoutesContext(options: ResolvedOptions) {
     server?.updateRoutes()
   }
 
-  function setupParamParserWatcher(watcher: FSWatcher, cwd: string) {
+  function setupParamParserWatcher(watcher: FolderWatcherHandle, cwd: string) {
     logger.log(`🤖 Scanning param parsers in ${cwd}`)
     return watcher
       .on('add', async file => {
-        await addParamParserToMap(file, cwd, dtsDir, paramParsersMap)
+        await addParamParserToMap(file, cwd, paramParsersMap)
         writeConfigFiles()
       })
       .on('change', async file => {
-        await addParamParserToMap(file, cwd, dtsDir, paramParsersMap)
+        await addParamParserToMap(file, cwd, paramParsersMap)
         writeConfigFiles()
       })
       .on('unlink', file => {
@@ -311,88 +291,24 @@ export function createRoutesContext(options: ResolvedOptions) {
         removePage(ctx)
         writeConfigFiles()
       })
-
-    // TODO: handle folder removal: apparently chokidar only emits a raw event when deleting a folder instead of the
-    // unlinkDir event
   }
 
   function generateResolver() {
-    const importsMap = new ImportsMap()
-
-    const resolverCode = generateRouteResolver(
-      routeTree,
-      options,
-      importsMap,
-      paramParsersMap
-    )
-
-    // generate the list of imports
-    let imports = importsMap.toString()
-    // add an empty line for readability
-    if (imports) {
-      imports += '\n'
-    }
-
-    // collect missing param parsers and generate runtime errors
-    const missingParsers = collectMissingParamParsers(
-      routeTree,
-      paramParsersMap
-    )
-    let missingParserErrors = ''
-    if (missingParsers.length > 0) {
-      missingParserErrors =
-        '\n' +
-        missingParsers
-          .map(
-            ({ parser, routePath, filePaths }) =>
-              `console.error(${toStringLiteral(`[vue-router] Parameter parser "${parser}" not found for route "${routePath}". File: ${filePaths.join(', ')}`)})`
-          )
-          .join('\n') +
-        '\n'
-    }
-
-    const routeDupsWarns = generateDuplicatedRoutesWarnings(routeTree)
-    const aliasWarns = generateAliasWarnings(routeTree)
-
-    const hmr = ts`
-export function handleHotUpdate(_router, _hotUpdateCallback) {
-  if (import.meta.hot) {
-    import.meta.hot.data.router = _router
-    import.meta.hot.data.router_hotUpdateCallback = _hotUpdateCallback
-  }
-}
-
-if (import.meta.hot) {
-  import.meta.hot.accept((mod) => {
-    const router = import.meta.hot.data.router
-    if (!router) {
-      import.meta.hot.invalidate('[vue-router:HMR] Cannot replace the resolver because there is no active router. Reloading.')
-      return
-    }
-    router._hmrReplaceResolver(mod.resolver)
-    // call the hotUpdateCallback for custom updates
-    import.meta.hot.data.router_hotUpdateCallback?.(mod.resolver)
-    const route = router.currentRoute.value
-    router.replace({
-      path: route.path,
-      query: route.query,
-      hash: route.hash,
-      force: true
+    warnReplacedFiles(routeTree)
+    warnSameUrlPages(routeTree)
+    warnDeprecatedDefaultViews(routeTree)
+    warnUnknownPathParams(routeTree)
+    return generateResolverModule(routeTree, {
+      resolver: options.resolver,
+      paramParsers: paramParsersMap,
     })
-  })
-}`
-
-    const newAutoResolver = `${imports}${routeDupsWarns}\n${aliasWarns}\n${missingParserErrors}${resolverCode}\n${hmr}`
-
-    // prepend it to the code
-    return newAutoResolver
   }
 
   function generateRoutes() {
     const importsMap = new ImportsMap()
 
     const routeList = `export const routes = ${generateRouteRecords(
-      routeTree,
+      routeTree.root,
       options,
       importsMap
     )}\n`
@@ -439,34 +355,31 @@ if (import.meta.hot) {
       imports += '\n'
     }
 
-    const routeDupsWarns = generateDuplicatedRoutesWarnings(routeTree)
+    warnReplacedFiles(routeTree)
+    warnSameUrlPages(routeTree)
+    warnDeprecatedDefaultViews(routeTree)
+    warnUnknownPathParams(routeTree)
+    const replacedFilesWarns = generateReplacedFilesWarnings(routeTree)
 
-    const newAutoRoutes = `${imports}${routeDupsWarns}\n${routeList}${hmr}\n`
+    const newAutoRoutes = `${imports}${replacedFilesWarns}\n${routeList}${hmr}\n`
 
     // prepend it to the code
     return newAutoRoutes
   }
 
   function generateDTS() {
-    if (options.experimental.paramParsers?.dir.length) {
-      warnMissingParamParsers(routeTree, paramParsersMap)
+    if (options.experimental.paramParsers) {
+      warnMissingParamParsers(routeTree.root, paramParsersMap)
     }
 
-    const autoRoutes = _generateDTS({
-      routesModule: MODULE_ROUTES_PATH,
-      routeNamedMap: generateRouteNamedMap(routeTree, options, paramParsersMap),
-      routeFileInfoMap: generateRouteFileInfoMap(routeTree, {
-        root,
-      }),
-      paramsTypesDeclaration:
-        generateParamParsersTypesDeclarations(paramParsersMap),
-      customParamsTypeList: generateCustomParamParsersList(paramParsersMap),
+    return generateRouteTypes(routeTree, {
+      root,
+      dtsDir,
+      resolver: options.resolver,
+      paramParsers: options.experimental.paramParsers
+        ? paramParsersMap
+        : undefined,
     })
-
-    // TODO: parser auto copmlete for definePage
-    // const paramParserListType = generateParamParserListTypes([...paramParsers])
-
-    return autoRoutes
   }
 
   let lastDTS: string | undefined
@@ -478,7 +391,7 @@ if (import.meta.hot) {
       logger.timeLog('writeConfigFiles', 'beforeWriteFiles()')
     }
 
-    logTree(routeTree, logger.log)
+    logTree(routeTree.root, logger.log)
     invalidateStaleRouteProps()
     if (dts) {
       const content = generateDTS()
@@ -524,17 +437,28 @@ if (import.meta.hot) {
     generateRoutes,
     generateResolver,
 
-    definePageTransform(code: string, id: string) {
-      // only set again if the page still uses `props: true`
-      declaredRoutePropNames.delete(id)
+    definePageTransform(
+      code: string,
+      id: string,
+      transformOptions?: { sourcemap?: boolean }
+    ) {
+      let routeProps: string[] | undefined
+      let metaReplaced = false
+      if (!MACRO_DEFINE_PAGE_QUERY.test(id)) {
+        if (routeTree.getChild(id)) {
+          routeProps = routeTree.getPropParamNames(id)
+          declaredRoutePropNames.set(id, routeProps.join())
+        }
+      } else {
+        metaReplaced =
+          routeTree.getChild(id.split('?')[0]!)?.value._metaReplaced ?? false
+      }
       return definePageTransform({
         code,
         id,
-        getRoutePropNames(filePath) {
-          const names = getRoutePropNames(filePath)
-          declaredRoutePropNames.set(filePath, names.join())
-          return names
-        },
+        routeProps,
+        metaReplaced,
+        ...transformOptions,
       })
     },
   }

@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_OPTIONS, resolveOptions } from '../options'
 import type { TreeNode } from '../core/tree'
-import { PrefixTree } from '../core/tree'
+import { createRootTreeNode } from '../core/tree'
 import { EXPERIMENTAL_generateRouteParams } from './generateRouteParams'
 import { generateParamsTypes } from './generateParamParsers'
-import type { ParamParsersMap } from './generateParamParsers'
+import type { ParamParserRegistry } from './generateParamParsers'
 import { mockWarn } from '../../tests/vitest-mock-warn'
 import { isTreeParamOptional } from '../core/treeNodeValue'
 import type { CustomRouteBlockHashParamOptions } from '../core/customBlock'
@@ -14,20 +14,17 @@ describe('EXPERIMENTAL_generateRouteParams', () => {
   const RESOLVED_OPTIONS = resolveOptions(DEFAULT_OPTIONS)
 
   function createTreeWithParam(segment: string): TreeNode {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     return tree.insert(segment, `${segment}.vue`)
   }
 
-  function makeParsersMap(name: string, isRaw: boolean): ParamParsersMap {
+  function makeParsersMap(name: string, isRaw: boolean): ParamParserRegistry {
     return new Map([
       [
         name,
         {
-          name,
-          typeName: `Param_${name}`,
-          relativePath: `parsers/${name}`,
-          absolutePath: `/abs/parsers/${name}`,
-          isRaw,
+          filePath: `/abs/parsers/${name}`,
+          kind: isRaw ? 'raw' : undefined,
         },
       ],
     ])
@@ -213,7 +210,7 @@ describe('EXPERIMENTAL_generateRouteParams', () => {
   })
 
   it('inherits path and query params but keeps hash params local', () => {
-    const tree = new PrefixTree(RESOLVED_OPTIONS)
+    const tree = createRootTreeNode(RESOLVED_OPTIONS)
     const parent = tree.insert('[id]', 'parent.vue')
     parent.setCustomRouteBlock('parent.vue', {
       params: { query: { page: 'int' }, hash: { section: 'string' } },
@@ -401,6 +398,37 @@ describe('EXPERIMENTAL_generateRouteParams', () => {
     })
   })
 
+  it.each([
+    ['[id]', null, "{ 'id': string }"],
+    ['[[id]]', null, "{ 'id'?: string | null }"],
+    ['[[id]]+', null, "{ 'id'?: string[] }"],
+    [
+      '[[id=semver]]',
+      'Param_semver',
+      "{ 'id'?: Exclude<Param_semver, unknown[] | null> | null }",
+    ],
+    [
+      '[[id=raw]]',
+      'Param_raw',
+      "{ 'id'?: Param_raw /* raw param parser */ | null }",
+    ],
+    [
+      '[[id=raw]]+',
+      'Param_raw',
+      "{ 'id'?: Param_raw /* raw param parser */ | null }",
+    ],
+  ])('lets push omit optional path params: %s', (segment, type, expected) => {
+    const node = createTreeWithParam(segment)
+    expect(
+      EXPERIMENTAL_generateRouteParams(
+        node.params,
+        [type],
+        true,
+        makeParsersMap('raw', true)
+      )
+    ).toBe(expected)
+  })
+
   it('makes query params with a default optional on push even if required', () => {
     const params = [
       {
@@ -420,12 +448,103 @@ describe('EXPERIMENTAL_generateRouteParams', () => {
     )
   })
 
+  // A null parser result uses the default, misses if required, or stays null.
+  it.each([
+    // parser, type, isRaw, neither, with default or required
+    ['int', 'number', false, 'number | undefined', 'number'],
+    ['bool', 'boolean', false, 'boolean | undefined', 'boolean'],
+    [null, null, false, 'string | undefined', 'string'],
+    ['string', 'string', false, 'string | undefined', 'string'],
+    [
+      'plain',
+      'Param_plain',
+      false,
+      'Exclude<Param_plain, unknown[]> | undefined',
+      'Exclude<Param_plain, unknown[] | null>',
+    ],
+    [
+      'set',
+      'Param_set',
+      true,
+      'Param_set /* raw param parser */',
+      'Exclude<Param_set, null | undefined> /* raw param parser */',
+    ],
+  ])(
+    'query param types with parser %s',
+    (parser, type, isRaw, neither, withFallback) => {
+      const generate = (options: object = {}) =>
+        EXPERIMENTAL_generateRouteParams(
+          [
+            {
+              paramName: 'q',
+              parser,
+              type: 'query',
+              format: 'value',
+              ...options,
+            },
+          ],
+          [type],
+          false,
+          parser && type?.startsWith('Param_')
+            ? makeParsersMap(parser, isRaw)
+            : undefined
+        )
+
+      expect(generate()).toBe(`{ 'q': ${neither} }`)
+      expect(generate({ defaultValue: '1' })).toBe(`{ 'q': ${withFallback} }`)
+      expect(generate({ required: true })).toBe(`{ 'q': ${withFallback} }`)
+    }
+  )
+
+  it.each([
+    ['null', 'Exclude<Param_set, undefined>'],
+    ['() => null', 'Exclude<Param_set, undefined>'],
+    ['getDefault', 'Exclude<Param_set, undefined>'],
+    ["'a'", 'Exclude<Param_set, null | undefined>'],
+  ])('keeps null for raw query param with default %s', (defaultValue, type) => {
+    const params = [
+      {
+        paramName: 'q',
+        parser: 'set',
+        type: 'query' as const,
+        format: 'value' as const,
+        defaultValue,
+      },
+    ]
+    expect(
+      EXPERIMENTAL_generateRouteParams(
+        params,
+        ['Param_set'],
+        false,
+        makeParsersMap('set', true)
+      )
+    ).toBe(`{ 'q': ${type} /* raw param parser */ }`)
+  })
+
+  // a missing or invalid array query param is an empty array
+  it.each([
+    ['int', 'number', 'number[]'],
+    [null, null, 'string[]'],
+    ['plain', 'Param_plain', 'Extract<Param_plain, unknown[]>'],
+  ])('array query param types with parser %s', (parser, type, expected) => {
+    const params = [
+      { paramName: 'q', parser, type: 'query', format: 'array' },
+    ] as const
+    const parsers = parser ? makeParsersMap(parser, false) : undefined
+    expect(
+      EXPERIMENTAL_generateRouteParams([...params], [type], false, parsers)
+    ).toBe(`{ 'q': ${expected} }`)
+    expect(
+      EXPERIMENTAL_generateRouteParams([...params], [type], true, parsers)
+    ).toBe(`{ 'q'?: ${expected} | undefined }`)
+  })
+
   describe('raw query param parsers', () => {
     function createNodeWithQueryParam(
       paramName: string,
       parserName: string
     ): TreeNode {
-      const tree = new PrefixTree(RESOLVED_OPTIONS)
+      const tree = createRootTreeNode(RESOLVED_OPTIONS)
       const node = tree.insert('b', 'b.vue')
       node.setCustomRouteBlock('b.vue', {
         params: {
@@ -474,7 +593,7 @@ describe('EXPERIMENTAL_generateRouteParams', () => {
         makeParsersMap('plain', false)
       )
       expect(result).toBe(
-        "{ 'test': Exclude<Param_plain, unknown[] | null> | undefined }"
+        "{ 'test': Exclude<Param_plain, unknown[]> | undefined }"
       )
     })
 
@@ -487,7 +606,7 @@ describe('EXPERIMENTAL_generateRouteParams', () => {
         makeParsersMap('plain', false)
       )
       expect(result).toBe(
-        "{ 'test'?: Exclude<Param_plain, unknown[] | null> | undefined }"
+        "{ 'test'?: Exclude<Param_plain, unknown[]> | undefined }"
       )
     })
   })

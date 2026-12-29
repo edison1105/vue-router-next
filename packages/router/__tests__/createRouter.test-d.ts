@@ -4,6 +4,8 @@ import { createWebHistory } from '../src/history/html5'
 import { createMemoryHistory } from '../src/history/memory'
 import { parseQuery } from '../src/query'
 import { experimental_parseQuery } from '../src/experimental/query'
+import { experimental_createRouter } from '../src/experimental/router'
+import { createFixedResolver } from '../src/experimental/route-resolver/resolver-fixed'
 import { defineComponent, h } from 'vue'
 
 describe('createRouter', () => {
@@ -71,6 +73,46 @@ describe('createRouter', () => {
         history: createMemoryHistory(),
         routes: [],
         parseQuery: experimental_parseQuery,
+      })
+    })
+  })
+
+  it('rejects linkClass', () => {
+    createRouter({
+      history: createMemoryHistory(),
+      routes: [],
+      // @ts-expect-error: only for the experimental router
+      linkClass: () => 'active',
+    })
+  })
+})
+
+describe('experimental_createRouter', () => {
+  it('rejects linkActiveClass', () => {
+    experimental_createRouter({
+      history: createMemoryHistory(),
+      resolver: createFixedResolver([]),
+      // @ts-expect-error: replaced by linkClass
+      linkActiveClass: 'active',
+    })
+  })
+
+  describe('removed query options', () => {
+    it('rejects parseQuery', () => {
+      experimental_createRouter({
+        history: createMemoryHistory(),
+        resolver: createFixedResolver([]),
+        // @ts-expect-error: the experimental router always parses queries itself
+        parseQuery: _search => ({}),
+      })
+    })
+
+    it('rejects stringifyQuery', () => {
+      experimental_createRouter({
+        history: createMemoryHistory(),
+        resolver: createFixedResolver([]),
+        // @ts-expect-error: the experimental router always stringifies queries itself
+        stringifyQuery: _query => '',
       })
     })
   })

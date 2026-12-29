@@ -1,7 +1,6 @@
 /**
  * @vitest-environment happy-dom
  */
-import fakePromise from 'faked-promise'
 import { computed, effectScope } from 'vue'
 import type { RouteLocationRaw } from '../src/typed-routes'
 import { createRouter } from '../src/router'
@@ -11,7 +10,7 @@ import { createWebHistory } from '../src/history/html5'
 import { createWebHashHistory } from '../src/history/hash'
 import { loadRouteLocation } from '../src/navigationGuards'
 import { NavigationFailureType } from '../src/errors'
-import { components, tick, nextNavigation } from './utils'
+import { components, tick, nextNavigation, delay } from './utils'
 import type { RouteRecordRaw } from '../src/types'
 import { START_LOCATION_NORMALIZED } from '../src/location'
 import {
@@ -319,7 +318,7 @@ describe('Router', () => {
     await router.push('/me-neither')
     expect(router.currentRoute.value).toMatchObject({ matched: [] })
     expect(spy).toHaveBeenCalledTimes(1)
-    expect('No match found').toHaveBeenWarnedTimes(2)
+    expect('VUE_ROUTER_R0004').toHaveBeenWarnedTimes(2)
   })
 
   it('casts number params to string', async () => {
@@ -680,14 +679,14 @@ describe('Router', () => {
     async function checkNavigationCancelledOnPush(
       target?: RouteLocationRaw | false
     ) {
-      const [p1, r1] = fakePromise()
+      const pending = Promise.withResolvers<void>()
       const history = createMemoryHistory()
       const router = createRouter({ history, routes })
       router.beforeEach(async (to, _from) => {
         if (to.name !== 'Param') return
         // the first navigation gets passed target
         if (to.params.p === 'a') {
-          await p1
+          await pending.promise
           return target || undefined
         } else {
           // the second one just passes
@@ -701,7 +700,7 @@ describe('Router', () => {
       // the second one will have already been resolved
       await expect(router.push('/p/b')).resolves.toEqual(undefined)
       expect(router.currentRoute.value.fullPath).toBe('/p/b')
-      r1()
+      pending.resolve()
       await expect(pA).resolves.toEqual(
         expect.objectContaining({
           to: expect.objectContaining({ path: '/p/a' }),
@@ -727,8 +726,8 @@ describe('Router', () => {
     async function checkNavigationCancelledOnPopstate(
       target?: RouteLocationRaw | false
     ) {
-      const [p1, r1] = fakePromise()
-      const [p2, r2] = fakePromise()
+      const first = Promise.withResolvers<void>()
+      const second = Promise.withResolvers<void>()
       const history = createMemoryHistory()
       const router = createRouter({ history, routes })
 
@@ -740,10 +739,10 @@ describe('Router', () => {
       router.beforeEach(async (to, from) => {
         if (to.name !== 'Param') return
         if (to.fullPath === '/foo') {
-          await p1
+          await first.promise
           return
         } else if (from.fullPath === '/p/b') {
-          await p2
+          await second.promise
           // @ts-ignore: same as function above
           return target
         } else {
@@ -758,11 +757,11 @@ describe('Router', () => {
       expect(router.currentRoute.value.fullPath).toBe('/p/b')
       // resolves the last call to history.back() first
       // so we end up on /p/initial
-      r1()
+      first.resolve()
       await tick()
       expect(router.currentRoute.value.fullPath).toBe('/foo')
       // resolves the pending navigation, this should be cancelled
-      r2()
+      second.resolve()
       await tick()
       expect(router.currentRoute.value.fullPath).toBe('/foo')
     }
@@ -777,6 +776,33 @@ describe('Router', () => {
 
     it('cancels navigation abort if a newer one is finished on user navigation (from history)', async () => {
       await checkNavigationCancelledOnPush(undefined)
+    })
+
+    it('does not navigate when going forward from the last entry', async () => {
+      const { history, router } = await newRouter()
+      await router.push('/foo')
+      const spy = vi.fn(() => false)
+      router.beforeEach(spy)
+      router.forward()
+      await delay(0)
+      expect(spy).not.toHaveBeenCalled()
+      expect(router.currentRoute.value.fullPath).toBe('/foo')
+      expect(history.location).toBe('/foo')
+    })
+
+    it('restores the history entry when aborting a go() beyond the last entry', async () => {
+      const { history, router } = await newRouter()
+      await router.push('/foo')
+      await router.push('/p/a')
+      router.back()
+      await nextNavigation(router)
+      router.beforeEach(() => false)
+      router.go(5)
+      await expect(nextNavigation(router)).resolves.toMatchObject({
+        type: NavigationFailureType.aborted,
+      })
+      expect(router.currentRoute.value.fullPath).toBe('/foo')
+      expect(history.location).toBe('/foo')
     })
   })
 
@@ -957,6 +983,23 @@ describe('Router', () => {
         expect.objectContaining({ path: '/' }),
         expect.any(Function)
       )
+    })
+
+    it('merges the state of a redirect record with the state of the location', async () => {
+      const { router } = await newRouter({
+        history: createWebHistory(),
+        routes: [
+          { path: '/', component: components.Home },
+          { path: '/other', component: components.Foo },
+          {
+            path: '/redirect',
+            redirect: { path: '/other', state: { fromRecord: true } },
+          },
+        ],
+      })
+      await router.push({ path: '/redirect', state: { a: 'a' } })
+      expect(router.currentRoute.value.fullPath).toBe('/other')
+      expect(history.state).toMatchObject({ fromRecord: true, a: 'a' })
     })
 
     it('handles a double redirect from route record', async () => {
@@ -1238,7 +1281,6 @@ describe('Router', () => {
       const scope = effectScope()
       const route = scope.run(() => computed(() => router.resolve('/late')))!
       expect(route.value.matched).toHaveLength(0)
-      expect('No match found').toHaveBeenWarned()
       const remove = router.addRoute({
         path: '/late',
         name: 'late',
@@ -1262,7 +1304,7 @@ describe('Router', () => {
         name: undefined,
         matched: [],
       })
-      expect('No match found').toHaveBeenWarned()
+      expect('VUE_ROUTER_R0004').toHaveBeenWarned()
       router.addRoute({
         path: '/new-route',
         component: components.Foo,
@@ -1292,7 +1334,7 @@ describe('Router', () => {
         name: undefined,
         matched: [],
       })
-      expect('No match found').toHaveBeenWarned()
+      expect('VUE_ROUTER_R0004').toHaveBeenWarned()
       let removeRoute: (() => void) | undefined
       router.addRoute({
         path: '/dynamic',
@@ -1360,7 +1402,7 @@ describe('Router', () => {
       })
       // navigate again
       await router.replace('/new/child')
-      expect('No match found').toHaveBeenWarned()
+      expect('VUE_ROUTER_R0004').toHaveBeenWarned()
       expect(router.currentRoute.value).toMatchObject({
         name: 'new-child',
       })
@@ -1404,7 +1446,7 @@ describe('Router', () => {
         name: undefined,
         matched: [],
       })
-      expect('No match found').toHaveBeenWarned()
+      expect('VUE_ROUTER_R0004').toHaveBeenWarned()
     })
 
     it('can reroute when removing route', async () => {

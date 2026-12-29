@@ -30,13 +30,22 @@
  * - ✅ Param validation/casting (works differently)
  */
 
-import fakePromise from 'faked-promise'
-import { computed, effectScope } from 'vue'
+import {
+  computed,
+  createApp,
+  defineComponent,
+  effectScope,
+  h,
+  nextTick,
+} from 'vue'
+import type { RouteComponent } from '../types'
 import {
   experimental_createRouter,
+  createDynamicResolver,
   createFixedResolver,
   MatcherPatternPathStatic,
   MatcherPatternPathDynamic,
+  type EXPERIMENTAL_ResolverDynamic,
   type EXPERIMENTAL_RouteRecord_Matchable,
   type EXPERIMENTAL_RouterOptions,
   normalizeRouteRecord,
@@ -46,7 +55,6 @@ import {
   createMemoryHistory,
   createWebHistory,
   createWebHashHistory,
-  loadRouteLocation,
 } from '../index'
 import { isNavigationFailure, NavigationFailureType } from '../errors'
 import { components, tick, nextNavigation } from '../../__tests__/utils'
@@ -342,6 +350,27 @@ describe('Experimental Router', () => {
     expect(router.currentRoute.value).toEqual(START_LOCATION_NORMALIZED)
   })
 
+  it('exposes $router and $route on the app and in components', async () => {
+    const { router } = await newRouter()
+    const Page = defineComponent({
+      render(this: any) {
+        return h('p', `${this.$route.fullPath} ${!!this.$router.push}`)
+      },
+    })
+    const app = createApp(Page)
+    const root = document.createElement('div')
+    app.use(router)
+    app.mount(root)
+    expect(app.config.globalProperties.$router).toBe(router)
+    expect(app.config.globalProperties.$route).toBe(router.currentRoute.value)
+    expect(root.textContent).toBe('/ true')
+
+    await router.push('/foo')
+    await nextTick()
+    expect(app.config.globalProperties.$route.fullPath).toBe('/foo')
+    expect(root.textContent).toBe('/foo true')
+  })
+
   it('calls history.push with router.push', async () => {
     const { router, history } = await newRouter()
     vi.spyOn(history, 'push')
@@ -403,15 +432,9 @@ describe('Experimental Router', () => {
     expect(history.replace).toHaveBeenCalledTimes(1)
   })
 
-  it.skip('allows to customize parseQuery', async () => {})
-
-  it.skip('allows to customize stringifyQuery', async () => {})
-
   it('creates an empty query with no query', async () => {
-    const stringifyQuery = vi.fn(_ => '')
-    const { router } = await newRouter({ stringifyQuery })
+    const { router } = await newRouter()
     const to = router.resolve({ path: '/', hash: '#a' })
-    expect(stringifyQuery).not.toHaveBeenCalled()
     expect(to.query).toEqual({})
   })
 
@@ -454,6 +477,29 @@ describe('Experimental Router', () => {
     expect(router.resolve('/app/nested/a/b')).toMatchObject({
       meta: { parent: true },
     })
+  })
+
+  it('reports the route name when a component is a Promise', async () => {
+    const userRecord = normalizeRouteRecord({
+      name: 'user',
+      path: new MatcherPatternPathDynamic(/^\/users\/([^/]+?)$/i, { id: [] }, [
+        'users',
+        1,
+      ]),
+      components: {
+        // simulates import('./User.vue')
+        default: Promise.resolve(components.Foo) as any,
+      },
+    })
+    const router = experimental_createRouter({
+      history: createMemoryHistory(),
+      resolver: createFixedResolver([userRecord]),
+    })
+
+    await router.push('/users/1')
+
+    expect('VUE_ROUTER_R0028').toHaveBeenWarned()
+    expect('route "user"').toHaveBeenWarned()
   })
 
   it('can do initial navigation to /', async () => {
@@ -524,7 +570,7 @@ describe('Experimental Router', () => {
     await router.push('/me-neither')
     expect(router.currentRoute.value).toMatchObject({ matched: [] })
     expect(spy).toHaveBeenCalledTimes(1)
-    expect('No match found').toHaveBeenWarnedTimes(2)
+    expect('VUE_ROUTER_R0004').toHaveBeenWarnedTimes(2)
   })
 
   it('casts number params to string', async () => {
@@ -653,29 +699,36 @@ describe('Experimental Router', () => {
     expect(router.currentRoute.value.query).toEqual({ q: ['2'] })
   })
 
-  it('warns when a raw query value is not an array', async () => {
+  it('warns once per location with non array query values', async () => {
     const { router } = await newRouter()
-    await router.push({ path: '/', query: { a: '1', b: 2, c: null } })
-    expect(router.currentRoute.value.query).toEqual({
-      a: ['1'],
-      b: ['2'],
-      c: [null],
-    })
-    expect('VUE_ROUTER_D0002').toHaveBeenWarnedTimes(3)
+    await router.push({ path: '/', query: { a: '1', b: 2 } })
+    expect(router.currentRoute.value.query).toEqual({ a: ['1'], b: ['2'] })
+    expect('VUE_ROUTER_D0002').toHaveBeenWarnedTimes(1)
+  })
+
+  it('warns once per resolve() call with non array query values', async () => {
+    const { router } = await newRouter()
+    router.resolve({ path: '/', query: { a: '1', b: '2' } })
+    router.resolve({ path: '/', query: { a: '1', b: '2' } })
+    expect('VUE_ROUTER_D0002').toHaveBeenWarnedTimes(2)
+  })
+
+  it('warns about non array query values in resolve() with a name', async () => {
+    const { router } = await newRouter()
+    router.resolve({ name: 'Foo', query: { redirect: '/logs' } })
+    expect('VUE_ROUTER_D0002').toHaveBeenWarned()
   })
 
   it('does not warn with array or undefined raw query values', async () => {
     const { router } = await newRouter()
-    await router.push({ path: '/', query: { a: ['1', 2, null], b: undefined } })
-    expect(router.currentRoute.value.query).toEqual({ a: ['1', '2', null] })
-    await router.push('/?q=1&q')
-    expect(router.currentRoute.value.query).toEqual({ q: ['1', null] })
+    await router.push({ path: '/', query: { a: ['1', 2], b: undefined } })
+    expect(router.currentRoute.value.query).toEqual({ a: ['1', '2'] })
   })
 
   it.each([
     { value: [], query: {}, fullPath: '/' },
     { value: undefined, query: {}, fullPath: '/' },
-    { value: [null], query: { a: [null] }, fullPath: '/?a' },
+    { value: [''], query: { a: [''] }, fullPath: '/?a=' },
   ])(
     'resolves query $value consistently with its fullPath',
     async ({ value, query, fullPath }) => {
@@ -696,6 +749,16 @@ describe('Experimental Router', () => {
     const { router } = await newRouter()
     await router.push('/')
     const failure = await router.push({ path: '/', query: { a: [] } })
+    expect(isNavigationFailure(failure, NavigationFailureType.duplicated)).toBe(
+      true
+    )
+  })
+
+  it('treats a query key without a value as an empty string', async () => {
+    const { router } = await newRouter()
+    await router.push('/?q')
+    expect(router.currentRoute.value.query).toEqual({ q: [''] })
+    const failure = await router.push('/?q=')
     expect(isNavigationFailure(failure, NavigationFailureType.duplicated)).toBe(
       true
     )
@@ -881,9 +944,7 @@ describe('Experimental Router', () => {
     expect(
       router.resolve(
         { params: { p: 1 } },
-        await loadRouteLocation(
-          router.resolve({ name: 'Param', params: { p: 2 } })
-        )
+        router.resolve({ name: 'Param', params: { p: 2 } })
       )
     ).toMatchObject({
       name: 'Param',
@@ -893,7 +954,7 @@ describe('Experimental Router', () => {
 
   it('resolves a relative location against a passed currentLocation', async () => {
     const { router } = await newRouter()
-    const current = await loadRouteLocation(router.resolve('/parent/child'))
+    const current = router.resolve('/parent/child')
     expect(router.resolve('child', current).path).toBe('/parent/child')
     // the explicit currentLocation takes precedence over the current route
     await router.push('/foo')
@@ -984,7 +1045,7 @@ describe('Experimental Router', () => {
 
     it('uses a passed currentLocation over the current route', async () => {
       const { router } = await newRouter()
-      const current = await loadRouteLocation(router.resolve('/p/1?a=1'))
+      const current = router.resolve('/p/1?a=1')
       await router.push('/foo')
       expect(router.resolve({ query: { b: ['2'] } }, current).fullPath).toBe(
         '/p/1?a=1&b=2'
@@ -1013,7 +1074,6 @@ describe('Experimental Router', () => {
       expect('VUE_ROUTER_R0129').toHaveBeenWarnedTimes(1)
       expect('Cannot resolve a relative location').toHaveBeenWarned()
       expect('\nLocation: {\n  "query"').toHaveBeenWarned()
-      expect('No match found').toHaveBeenWarned()
     })
 
     it('does not warn before the initial navigation for absolute locations', () => {
@@ -1037,7 +1097,7 @@ describe('Experimental Router', () => {
       expect(router.resolve({ query: { page: ['2'] } }).matched).toEqual([])
       expect('VUE_ROUTER_R0129').toHaveBeenWarnedTimes(1)
       expect('VUE_ROUTER_R0130').not.toHaveBeenWarned()
-      expect('No match found').toHaveBeenWarned()
+      expect('VUE_ROUTER_R0004').toHaveBeenWarned()
     })
   })
 
@@ -1133,6 +1193,18 @@ describe('Experimental Router', () => {
     it.skip('does not navigate to child alias if already on original record', async () => {})
   })
 
+  it('ignores the path when a name is given', async () => {
+    const { router } = await newRouter()
+    // `name` and `path` together are not typed but are accepted at runtime
+    const location = {
+      ...router.resolve('/foo'),
+      name: 'Param',
+      params: { p: 'a/b' },
+    }
+    const resolved = router.resolve(location)
+    expect(resolved).toMatchObject({ name: 'Param', fullPath: '/p/a%2Fb' })
+  })
+
   it('should be able to resolve a partially updated location', async () => {
     const { router } = await newRouter()
     const resolved = router.resolve({
@@ -1152,7 +1224,7 @@ describe('Experimental Router', () => {
     async function checkNavigationCancelledOnPush(
       target?: RouteLocationRaw | false
     ) {
-      const [p1, r1] = fakePromise()
+      const pending = Promise.withResolvers<void>()
       const history = createMemoryHistory()
       const resolver = createFixedResolver(experimentalRoutes)
       const router = experimental_createRouter({ history, resolver })
@@ -1160,7 +1232,7 @@ describe('Experimental Router', () => {
         if (to.name !== 'Param') return
         // the first navigation gets passed target
         if (to.params.p === 'a') {
-          await p1
+          await pending.promise
           return target || undefined
         } else {
           // the second one just passes
@@ -1174,7 +1246,7 @@ describe('Experimental Router', () => {
       // the second one will have already been resolved
       await expect(router.push('/p/b')).resolves.toEqual(undefined)
       expect(router.currentRoute.value.fullPath).toBe('/p/b')
-      r1()
+      pending.resolve()
       await expect(pA).resolves.toEqual(
         expect.objectContaining({
           to: expect.objectContaining({ path: '/p/a' }),
@@ -1197,11 +1269,57 @@ describe('Experimental Router', () => {
       await checkNavigationCancelledOnPush(undefined)
     })
 
+    // TODO: the push rejects with the lazy load error instead of a cancelled
+    // failure. Fine for now: the navigation still fails, and the error is useful.
+    // Fix only if it stays simple and does not add another race condition.
+    it.todo('handles a lazy load failure of a cancelled navigation', async () => {
+      const unhandled = vi.fn()
+      process.on('unhandledRejection', unhandled)
+      const first = Promise.withResolvers<RouteComponent>()
+      const second = Promise.withResolvers<RouteComponent>()
+      const loadStarted = Promise.withResolvers<void>()
+      // not vi.fn(): spies attach a handler to the returned promise
+      const loadSecond = () => {
+        loadStarted.resolve()
+        return second.promise
+      }
+      const resolver = createFixedResolver([
+        normalizeRouteRecord({
+          name: 'home',
+          path: new MatcherPatternPathStatic('/'),
+          components: {},
+        }),
+        normalizeRouteRecord({
+          name: 'Foo',
+          path: new MatcherPatternPathStatic('/foo'),
+          components: { default: () => first.promise, other: loadSecond },
+        }),
+      ])
+      const router = experimental_createRouter({
+        history: createMemoryHistory(),
+        resolver,
+      })
+
+      const pFoo = router.push('/foo')
+      await loadStarted.promise
+      // the user navigates away while the chunks load
+      await router.push('/')
+      first.resolve({})
+      second.reject(new Error('network error'))
+      await expect(pFoo).resolves.toMatchObject({
+        type: NavigationFailureType.cancelled,
+      })
+      await new Promise(resolve => setTimeout(resolve, 0))
+      process.off('unhandledRejection', unhandled)
+
+      expect(unhandled).not.toHaveBeenCalled()
+    })
+
     async function checkNavigationCancelledOnPopstate(
       target?: RouteLocationRaw | false
     ) {
-      const [p1, r1] = fakePromise()
-      const [p2, r2] = fakePromise()
+      const first = Promise.withResolvers<void>()
+      const second = Promise.withResolvers<void>()
       const history = createMemoryHistory()
       const resolver = createFixedResolver(experimentalRoutes)
       const router = experimental_createRouter({ history, resolver })
@@ -1214,10 +1332,10 @@ describe('Experimental Router', () => {
       router.beforeEach(async (to, from) => {
         if (to.name !== 'Param' && to.name !== 'Foo') return
         if (to.fullPath === '/foo') {
-          await p1
+          await first.promise
           return
         } else if (from.fullPath === '/p/b') {
-          await p2
+          await second.promise
           // @ts-ignore: same as function above
           return target
         } else {
@@ -1232,11 +1350,11 @@ describe('Experimental Router', () => {
       expect(router.currentRoute.value.fullPath).toBe('/p/b')
       // resolves the last call to history.back() first
       // so we end up on /p/initial
-      r1()
+      first.resolve()
       await tick()
       expect(router.currentRoute.value.fullPath).toBe('/foo')
       // resolves the pending navigation, this should be cancelled
-      r2()
+      second.resolve()
       await tick()
       expect(router.currentRoute.value.fullPath).toBe('/foo')
     }
@@ -1734,6 +1852,16 @@ describe('Experimental Router', () => {
         path: '/parent-with-redirect',
       })
     })
+  })
+
+  it('uses the routes added to `options.resolver` after a hot update', async () => {
+    const { router } = await newRouter()
+    router._hmrReplaceResolver!(createDynamicResolver([]))
+
+    const resolver = router.options.resolver as EXPERIMENTAL_ResolverDynamic
+    resolver.addRoute({ name: 'about', path: '/about', components })
+
+    expect(router.resolve('/about').name).toBe('about')
   })
 
   describe('base', () => {

@@ -16,8 +16,15 @@ import type {
   NavigationHookAfter,
   RouteLocationResolved,
   RouteRecordNameGeneric,
+  RouteLocationAsRelativeTyped,
+  RouteLocationAsString,
+  RouteLocationAsRelative,
+  RouteLocationAsPath,
+  RouteMap,
+  _NavigationGuardResolved,
 } from './typed-routes'
-import type { HistoryState } from './history/common'
+import type { HistoryState, RouterHistory } from './history/common'
+import type { ShallowRef } from 'vue'
 import { NavigationType } from './history/common'
 import type { _ScrollPositionNormalized } from './scrollBehavior'
 import {
@@ -36,7 +43,7 @@ import { createRouterError, ErrorTypes, isNavigationFailure } from './errors'
 import { applyToParams, isBrowser, assign, noop, isArray } from './utils'
 import { useCallbacks } from './utils/callbacks'
 import { encodeParam, decode, encodeHash } from './encoding'
-import type { LocationQuery } from './query'
+import type { LocationQuery, LocationQueryValue } from './query'
 import {
   normalizeQuery,
   parseQuery as originalParseQuery,
@@ -84,6 +91,48 @@ export interface RouterOptions extends EXPERIMENTAL_RouterOptions_Base {
   routes: Readonly<RouteRecordRaw[]>
 
   /**
+   * Default class applied to active {@link RouterLink}. If none is provided,
+   * `router-link-active` will be applied.
+   */
+  linkActiveClass?: string
+
+  /**
+   * Default class applied to exact active {@link RouterLink}. If none is provided,
+   * `router-link-exact-active` will be applied.
+   */
+  linkExactActiveClass?: string
+
+  history: RouterHistory
+
+  /**
+   * Custom implementation to parse a query. See its counterpart,
+   * {@link RouterOptions.stringifyQuery}.
+   *
+   * @example
+   * Let's say you want to use the [qs package](https://github.com/ljharb/qs)
+   * to parse queries, you can provide both `parseQuery` and `stringifyQuery`:
+   * ```js
+   * import qs from 'qs'
+   *
+   * createRouter({
+   *   // other options...
+   *   parseQuery: qs.parse,
+   *   stringifyQuery: qs.stringify,
+   * })
+   * ```
+   */
+  // `undefined` values allow `experimental_parseQuery`
+  parseQuery?: (
+    search: string
+  ) => Record<string, LocationQueryValue | LocationQueryValue[] | undefined>
+
+  /**
+   * Custom implementation to stringify a query object. Should not prepend a leading `?`.
+   * {@link parseQuery} counterpart to handle query parsing.
+   */
+  stringifyQuery?: typeof originalStringifyQuery
+
+  /**
    * Allows Nuxt and SSR apps to pass a prebuilt matcher created with
    * `createRouterMatcher`. Sharing a matcher between routers is only safe when
    * no router mutates it (e.g. via `addRoute`).
@@ -99,6 +148,88 @@ export interface RouterOptions extends EXPERIMENTAL_RouterOptions_Base {
  * Router instance.
  */
 export interface RouterClassic extends EXPERIMENTAL_Router_Base<RouteRecordNormalized> {
+  /**
+   * Current {@link RouteLocationNormalized}
+   */
+  readonly currentRoute: ShallowRef<RouteLocationNormalizedLoaded>
+
+  /**
+   * Returns the {@link RouteLocation | normalized version} of a
+   * {@link RouteLocationRaw | route location}. Also includes an `href` property
+   * that includes any existing `base`. By default, the `currentLocation` used is
+   * `router.currentRoute` and should only be overridden in advanced use cases.
+   *
+   * @param to - Raw route location to resolve
+   * @param currentLocation - Optional current location to resolve against
+   */
+  resolve<Name extends keyof RouteMap = keyof RouteMap>(
+    to: RouteLocationAsRelativeTyped<RouteMap, Name>,
+    // NOTE: This version doesn't work probably because it infers the type too early
+    // | RouteLocationAsRelative<Name>
+    currentLocation?: RouteLocationNormalizedLoaded
+  ): RouteLocationResolved<Name>
+  resolve(
+    // not having the overload produces errors in RouterLink calls to router.resolve()
+    to: RouteLocationAsString | RouteLocationAsRelative | RouteLocationAsPath,
+    currentLocation?: RouteLocationNormalizedLoaded
+  ): RouteLocationResolved
+
+  /**
+   * Add a navigation guard that executes before any navigation. Returns a
+   * function that removes the registered guard.
+   *
+   * @param guard - navigation guard to add
+   */
+  beforeEach(guard: NavigationGuardWithThis<undefined>): () => void
+
+  /**
+   * Add a navigation guard that executes before navigation is about to be
+   * resolved. At this state all component have been fetched and other
+   * navigation guards have been successful. Returns a function that removes the
+   * registered guard.
+   *
+   * @param guard - navigation guard to add
+   * @returns a function that removes the registered guard
+   *
+   * @example
+   * ```js
+   * router.beforeResolve(to => {
+   *   if (to.meta.requiresAuth && !isAuthenticated) return false
+   * })
+   * ```
+   *
+   */
+  beforeResolve(guard: _NavigationGuardResolved): () => void
+
+  /**
+   * Add a navigation hook that is executed after every navigation. Returns a
+   * function that removes the registered hook.
+   *
+   * @param guard - navigation hook to add
+   * @returns a function that removes the registered hook
+   *
+   * @example
+   * ```js
+   * router.afterEach((to, from, failure) => {
+   *   if (isNavigationFailure(failure)) {
+   *     console.log('failed navigation', failure)
+   *   }
+   * })
+   * ```
+   */
+  afterEach(guard: NavigationHookAfter): () => void
+
+  /**
+   * Adds an error handler that is called every time a non caught error happens
+   * during navigation. This includes errors thrown synchronously and
+   * asynchronously, errors returned or passed to `next` in any navigation
+   * guard, and errors occurred when trying to resolve an async component that
+   * is required to render a route.
+   *
+   * @param handler - error handler to register
+   */
+  onError(handler: _ErrorListener): () => void
+
   /**
    * Original options object passed to create the Router
    */
@@ -161,7 +292,9 @@ export type Router =
 export function createRouter(options: RouterOptions): Router {
   const matcher =
     options.matcher || createRouterMatcher(options.routes, options)
-  const parseQuery = options.parseQuery || originalParseQuery
+  // a missing key is also `undefined`
+  const parseQuery = (options.parseQuery ||
+    originalParseQuery) as typeof originalParseQuery
   const stringifyQuery = options.stringifyQuery || originalStringifyQuery
   const routerHistory = options.history
   if (__DEV__ && !routerHistory)
@@ -278,9 +411,6 @@ export function createRouter(options: RouterOptions): Router {
       if (__DEV__) {
         if (href.startsWith('//'))
           diagnostics.VUE_ROUTER_R0003({ location: rawLocation, href })
-        else if (!matchedRoute.matched.length) {
-          diagnostics.VUE_ROUTER_R0004({ path: rawLocation })
-        }
       }
 
       // locationNormalized is always a new object
@@ -311,6 +441,7 @@ export function createRouter(options: RouterOptions): Router {
     let matcherLocation: MatcherLocationRaw
 
     // path could be relative in object as well
+    // the name wins over the path (only visible in type errors)
     if (rawLocation.path != null) {
       if (
         __DEV__ &&
@@ -357,10 +488,6 @@ export function createRouter(options: RouterOptions): Router {
     if (__DEV__) {
       if (href.startsWith('//')) {
         diagnostics.VUE_ROUTER_R0003({ location: rawLocation, href })
-      } else if (!matchedRoute.matched.length) {
-        diagnostics.VUE_ROUTER_R0004({
-          path: rawLocation.path != null ? rawLocation.path : rawLocation,
-        })
       }
     }
 
@@ -469,6 +596,9 @@ export function createRouter(options: RouterOptions): Router {
     redirectedFrom?: RouteLocation
   ): Promise<NavigationFailure | void | undefined> {
     const targetLocation: RouteLocation = (pendingLocation = resolve(to))
+    if (__DEV__ && !targetLocation.matched.length) {
+      diagnostics.VUE_ROUTER_R0004({ location: to })
+    }
     const from = currentRoute.value
     const data: HistoryState | undefined = (to as RouteLocationOptions).state
     const force: boolean | undefined = (to as RouteLocationOptions).force

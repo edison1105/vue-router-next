@@ -1,3 +1,288 @@
+## [5.7.7](https://github.com/vuejs/router/compare/v5.7.6...v5.7.7) (2026-12-24)
+
+### Bug Fixes
+
+- avoid crash on filename wrong usage ([b477cdb](https://github.com/vuejs/router/commit/b477cdbada076e38e96346d76b1fcbc3b6544b3f))
+- **experimental:** keep index links active across groups ([cb1a38e](https://github.com/vuejs/router/commit/cb1a38e9936b3b23d4899660264b9cd510118b1e))
+- **experimental:** keep pass-through records with query params ([9d0db31](https://github.com/vuejs/router/commit/9d0db31cae758d92ca33a1098d9ad62e36781bec))
+- **experimental:** no path on alias copies of groups ([201a743](https://github.com/vuejs/router/commit/201a7435bb53c03539197293899743d7c77e2ef5))
+- **experimental:** warn on query parsers outside of $parsers ([73e3e54](https://github.com/vuejs/router/commit/73e3e54218def66de09d5777a5637c70befdaa7f))
+- **types:** allow class, style and key on the Vapor RouterView ([#3067](https://github.com/vuejs/router/issues/3067)) ([a159260](https://github.com/vuejs/router/commit/a15926043a286ea001243802a5333c44badc3da7))
+- **unplugin:** only import parsers used with their kind ([c57c02f](https://github.com/vuejs/router/commit/c57c02f878f54b45a14aee90868897188619a683))
+- **unplugin:** report a missing parser once, on the route that declares it ([e46ae51](https://github.com/vuejs/router/commit/e46ae51d2f81e39640614a80131e0a73535b8404))
+- **unplugin:** unwrap TS expressions in $parsers ([ca34dd1](https://github.com/vuejs/router/commit/ca34dd100f900c0744e4e4b63a082e905a109c58))
+- **unplugin:** warn on unknown query parsers in $parsers ([99f7ceb](https://github.com/vuejs/router/commit/99f7ceba426f722631e8a3e64e3467e63e638dfe))
+
+### Features
+
+- **experimental:** add query parsers ([8adf183](https://github.com/vuejs/router/commit/8adf1838fa9eeb8a33e4cdffcb82177b9cd9b39e))
+- **experimental:** support query parsers in addParams and compileQueryMatcher ([d09c4fc](https://github.com/vuejs/router/commit/d09c4fc43a246d650f997f372067f8d650e72272))
+
+## [5.7.6](https://github.com/vuejs/router/compare/v5.7.5...v5.7.6) (2026-12-18)
+
+### Bug Fixes
+
+- **experimental:** allow omitting optional path params on push ([#3059](https://github.com/vuejs/router/issues/3059)) ([a7c5e28](https://github.com/vuejs/router/commit/a7c5e28b207505fa79989b4a6d94b6dc73e026ef))
+- **experimental:** require params on absolute locations ([#3062](https://github.com/vuejs/router/issues/3062)) ([d7eb70b](https://github.com/vuejs/router/commit/d7eb70b4763a3697e0a6ae7951c9acd803391d0c))
+- **experimental:** warn about non-array query values in resolve() ([#3061](https://github.com/vuejs/router/issues/3061)) ([0d48cbf](https://github.com/vuejs/router/commit/0d48cbfb2cb55c5806fae90b1af1dd859c19ff62))
+- **unplugin:** warn for unknown params.path names ([#3060](https://github.com/vuejs/router/issues/3060)) ([49b808a](https://github.com/vuejs/router/commit/49b808a76af3c5be9761600d224325995821ed9b))
+
+## [5.7.5](https://github.com/vuejs/router/compare/v5.7.4...v5.7.5) (2026-12-17)
+
+### Bug Fixes
+
+- **experimental:** options-api global fallback ([d012a0e](https://github.com/vuejs/router/commit/d012a0eabbcfc5b3eae03b6a13e5d9b714af7219))
+
+### Features
+
+- **experimental:** add back $router and $route ([#3055](https://github.com/vuejs/router/issues/3055)) ([a340cfe](https://github.com/vuejs/router/commit/a340cfef5b7e1926aa8e9adbfbd0c7c1f1b3b99f))
+
+## [5.7.4](https://github.com/vuejs/router/compare/v5.7.3...v5.7.4) (2026-12-17)
+
+### Bug Fixes
+
+- **types:** support TS 7 AST in the content mapper typed router ([#3054](https://github.com/vuejs/router/issues/3054)) ([40669e0](https://github.com/vuejs/router/commit/40669e0618ef7d6295a7561fb06fe9f012d58b2d))
+- **volar:** use ts.idText for identifiers in vue-tsc ([4c1f1fb](https://github.com/vuejs/router/commit/4c1f1fbd5bc9dd82cbdbf473e770450f1a7de234))
+
+## [5.7.3](https://github.com/vuejs/router/compare/v5.7.2...v5.7.3) (2026-12-17)
+
+### Bug Fixes
+
+- allow meta in extendRoute ([#3044](https://github.com/vuejs/router/issues/3044)) ([bd6ddab](https://github.com/vuejs/router/commit/bd6ddabbfa3d27d3b614714377331ff728187c89))
+- allow ts only in definepage ([#3048](https://github.com/vuejs/router/issues/3048)) ([979c313](https://github.com/vuejs/router/commit/979c3138b4788ea63346c7b68e5166fa2ef0c964))
+- **experimental:** add missing base to history ([#3041](https://github.com/vuejs/router/issues/3041)) ([91bd3c8](https://github.com/vuejs/router/commit/91bd3c820973a0f7e67ceae536bc2e444b83c189))
+- **experimental:** decode hash before scrolling ([#3050](https://github.com/vuejs/router/issues/3050)) ([6116863](https://github.com/vuejs/router/commit/6116863c4f45571e6bad790c4cab0ebd1246d387))
+- **experimental:** improve scroll restoration defaults ([#3053](https://github.com/vuejs/router/issues/3053)) ([6bcdd74](https://github.com/vuejs/router/commit/6bcdd74c7d4dc20acb4e4d554ab8bb6340edcc9b))
+- **experimental:** nested scroll restoration with manual ([#3052](https://github.com/vuejs/router/issues/3052)) ([db7a2d1](https://github.com/vuejs/router/commit/db7a2d1c6caf3a48b261b8caf9f54cfd2ed5e53e))
+- **experimental:** report route names in component warnings ([#3045](https://github.com/vuejs/router/issues/3045)) ([f1cf633](https://github.com/vuejs/router/commit/f1cf6332a71174684df0289d26ba8b89f1f11d7c))
+- **types:** do not rely on node methods in the typed router Volar plugin (fix [#3038](https://github.com/vuejs/router/issues/3038)) ([#3039](https://github.com/vuejs/router/issues/3039)) ([432107d](https://github.com/vuejs/router/commit/432107d3508164a22814cedb955976f4f18adc56))
+
+### Features
+
+- **experimental:** copy children of aliased routes in file-based routing ([#3042](https://github.com/vuejs/router/issues/3042)) ([59e45b9](https://github.com/vuejs/router/commit/59e45b944dbdfc8a525f9e9fe66d187d3681bdba))
+- **experimental:** expose getLinkState ([#3040](https://github.com/vuejs/router/issues/3040)) ([ddeb777](https://github.com/vuejs/router/commit/ddeb777817c9213b20493f23dba8cf18cd5549e5))
+- **experimental:** less warnings ([a3b3fb5](https://github.com/vuejs/router/commit/a3b3fb5c6c714f4ea28bbe578c3280e1a8807b9a))
+- **unplugin:** add parsersFrom option to compileStringPathMatcher ([#3047](https://github.com/vuejs/router/issues/3047)) ([768ed9c](https://github.com/vuejs/router/commit/768ed9ced7ee674d5e863823f20b01f338342471))
+- **unplugin:** export generateResolverModule for route trees ([fc6bbe9](https://github.com/vuejs/router/commit/fc6bbe9b64162772ecde9b20417b4945c2d102d7))
+
+## [5.7.2](https://github.com/vuejs/router/compare/v5.7.1...v5.7.2) (2026-12-16)
+
+- feat(experimental)! linkClass to replace activeLinkClass (#3032) ([974c68e](https://github.com/vuejs/router/commit/974c68e86af26f3f79e37d255a10b18b345cf8f6)), closes [#3032](https://github.com/vuejs/router/issues/3032)
+- refactor(experimental)!: make ?q and ?q= equivalent (#3001), closes [#3001](https://github.com/vuejs/router/issues/3001)
+
+### Bug Fixes
+
+- **types:** match router.resolver from auto-resolver ([#3015](https://github.com/vuejs/router/issues/3015)) ([8639d4c](https://github.com/vuejs/router/commit/8639d4c16624c85072dd2a358082e17159eacbbc))
+- **unplugin:** filter skipped nodes in route records ([#3036](https://github.com/vuejs/router/issues/3036)) ([a0db39d](https://github.com/vuejs/router/commit/a0db39dec05874ec99332d812e98bb1898f02aff))
+- **unplugin:** sort group pages before sibling layouts ([#3020](https://github.com/vuejs/router/issues/3020)) ([9cf88ea](https://github.com/vuejs/router/commit/9cf88ea468a4b813355f5ea6ec973924a6fcd286)), closes [#3018](https://github.com/vuejs/router/issues/3018)
+
+### Features
+
+- expose definePage primitives ([#3033](https://github.com/vuejs/router/issues/3033)) ([b394379](https://github.com/vuejs/router/commit/b394379ef66754159c25e2653a967d8ce662b462))
+- expose query helpers ([#3031](https://github.com/vuejs/router/issues/3031)) ([73de7c9](https://github.com/vuejs/router/commit/73de7c9fe7673df1832675ccafaf9b773b85cd0e))
+- **types:** support typed routes in @vue/content-mapper ([#3024](https://github.com/vuejs/router/issues/3024)) ([a717254](https://github.com/vuejs/router/commit/a717254f8f86b5080015c4a670301ce56ec3470f))
+- **unplugin:** expose param parser build tools ([#3016](https://github.com/vuejs/router/issues/3016)) ([37c64c2](https://github.com/vuejs/router/commit/37c64c20a43249be03b7c8900b27913c1f1c0989))
+- **unplugin:** read static props from the route tree ([#3034](https://github.com/vuejs/router/issues/3034)) ([e08af2f](https://github.com/vuejs/router/commit/e08af2ff0e06d63015890074ea8feb319aeb7c85))
+
+### Performance Improvements
+
+- **data-loaders:** skip transform sourcemaps when not needed ([#3021](https://github.com/vuejs/router/issues/3021)) ([d6acf4e](https://github.com/vuejs/router/commit/d6acf4e86eeefb7b60ed87adfc5108824351d6ad))
+
+### BREAKING CHANGES
+
+- make the query parser treat `?q` and `?q=` the same: as
+  an empty string. This aligns with how browser APIs treat empty query values
+
+- The `bool` param parser only accepts `true` and `false`. Case variants and empty values no longer match.
+
+- the experimental router no longer accepts the
+
+  `linkActiveClass` and `linkExactActiveClass` options. Use `linkClass`
+  instead. It receives the active state of the link (0, 1, or 2) and its
+  props, and returns the class:
+
+  ```diff
+   experimental_createRouter({
+  -  linkActiveClass: 'active',
+  -  linkExactActiveClass: 'exact-active',
+  +  linkClass: (state, props) => ({
+  +    [props.activeClass ?? 'active']: state > 0,
+  +    [props.exactActiveClass ?? 'exact-active']: state > 1,
+  +  }),
+   })
+  ```
+
+## [5.7.1](https://github.com/vuejs/router/compare/v5.7.0...v5.7.1) (2026-12-11)
+
+### Bug Fixes
+
+- **types:** add back RouterHistory to classic Router ([d8dac66](https://github.com/vuejs/router/commit/d8dac66d16c0ddb2a45dcdc3360b92736b856adc)), closes [#3011](https://github.com/vuejs/router/issues/3011) [#3012](https://github.com/vuejs/router/issues/3012)
+- **unplugin:** do not report a parent file with its index child ([#3010](https://github.com/vuejs/router/issues/3010)) ([a639d75](https://github.com/vuejs/router/commit/a639d757d27d0b2216335838731583ea3cc41a83))
+
+### Performance Improvements
+
+- **unplugin:** skip transform sourcemaps when builds don't emit them ([#3014](https://github.com/vuejs/router/issues/3014)) ([116006c](https://github.com/vuejs/router/commit/116006c81ee3978a9dfa50297482213d05f619c6))
+
+# [5.7.0](https://github.com/vuejs/router/compare/v5.6.1...v5.7.0) (2026-12-10)
+
+- feat(experimental)!: use a history entry key by default ([0f5b104](https://github.com/vuejs/router/commit/0f5b104512163d0eacc2fd9ece9c5e461216c487))
+- feat(experimental)!: give restore the navigation context ([4dc88b1](https://github.com/vuejs/router/commit/4dc88b1872cb392d042a5d809ec35eee6e681cf0))
+- fix(experimental)!: null query values use the default or miss if required (#2994) ([2abbb9c](https://github.com/vuejs/router/commit/2abbb9c9d9022c88d28d7d7298755cc25bebd60b)), closes [#2994](https://github.com/vuejs/router/issues/2994)
+
+### Bug Fixes
+
+- **data-loaders:** compatibility with pinia colada v2 ([#3003](https://github.com/vuejs/router/issues/3003)) ([c2a5eea](https://github.com/vuejs/router/commit/c2a5eea2c4bbd4fc7c3d4240e9a2209013eab8bc))
+- **history:** give browser-made entries their own position ([740cf47](https://github.com/vuejs/router/commit/740cf47744e5146379c1582eae4f33c913bdcc50))
+- **scroll-restoration:** check from in duplicated navigations ([003fe9e](https://github.com/vuejs/router/commit/003fe9ed4586fadc3fa202afe5388247e1d2be53))
+- **scroll-restoration:** correct context on duplicated hash after travers ([deee3c3](https://github.com/vuejs/router/commit/deee3c3e63ebec20203248ee5b24e7ce8ca6509d))
+- **unplugin:** do not flag same-url routes as conflicts ([#2792](https://github.com/vuejs/router/issues/2792)) ([333692e](https://github.com/vuejs/router/commit/333692edbf4b7ff0f9e65aab360059b573e0ebe9)), closes [#2791](https://github.com/vuejs/router/issues/2791)
+- **unplugin:** keep parent nodes with components when removing children ([#2991](https://github.com/vuejs/router/issues/2991)) ([57b2ad6](https://github.com/vuejs/router/commit/57b2ad6168c3129f23fabd882defe572cf5ea097))
+
+### Features
+
+- EditableTree.insertFile() ([#3000](https://github.com/vuejs/router/issues/3000)) ([99aa32d](https://github.com/vuejs/router/commit/99aa32d3b108119cfe5f94aa31e098b2f78f617f))
+- **experimental:** add createDynamicResolver ([#2963](https://github.com/vuejs/router/issues/2963)) ([eecd630](https://github.com/vuejs/router/commit/eecd63008274a6de9d03e8f19e04a300edad5d70))
+- **experimental:** createNavigationHistory ([#2999](https://github.com/vuejs/router/issues/2999)) ([37b8e9e](https://github.com/vuejs/router/commit/37b8e9e506fef3119f340fa4ee9a5297911fa141))
+- **experimental:** dynamic resolver from auto-resolver ([#3004](https://github.com/vuejs/router/issues/3004)) ([33ed27c](https://github.com/vuejs/router/commit/33ed27c5f19eb15aa1fe3b75c39d0f62f2fa50c2))
+- page tree builder ([#2992](https://github.com/vuejs/router/issues/2992)) ([ddf81d8](https://github.com/vuejs/router/commit/ddf81d8774007321e914e6472dfe3d90cfb89ca0))
+- **vapor:** support SSR hydration in RouterView ([#2950](https://github.com/vuejs/router/issues/2950)) ([f545f0f](https://github.com/vuejs/router/commit/f545f0f2ea301456cd04a9c31e3082c9e1acf552))
+
+### BREAKING CHANGES
+
+- **data-loaders:** `@pinia/colada@^2.0.2` is required. `refetchOnMount`
+  defaults to `false` in colada loaders.
+- optional query params without a default include `null` in
+  their type, unless the parser never returns it (e.g. `bool`). Optional
+  `format: 'array'` query params without a default fall back to `get([])`
+  instead of `undefined` when the parser throws, and their type no longer
+  includes `| undefined`.
+
+- A parser used with format: 'array' must return its empty value for []. If it throws, the route misses, even when the param is missing, unless it has a default. Basically, it should never throw for `[]`
+
+- the default key for scroll restoration is now `entry.key + to.path + to.hash`
+  instead of `to.path + to.hash`. A link to a visited page no longer
+  restores its saved position. Use `key: to => to.path + to.hash` to share
+  a position between all visits of a page.
+- the second argument of `restore` is now a context
+  object instead of the route. Use `context.to` instead of `to`.
+
+## [5.6.1](https://github.com/vuejs/router/compare/v5.6.0...v5.6.1) (2026-12-02)
+
+### Bug Fixes
+
+- **guards:** skip in-component guards during SSR ([#2861](https://github.com/vuejs/router/issues/2861)) ([3ea73a4](https://github.com/vuejs/router/commit/3ea73a463b449ecb12a6550870c92fc59457906b))
+- **unplugin:** decode segments in pascal case route names ([#2983](https://github.com/vuejs/router/issues/2983)) ([b58c17b](https://github.com/vuejs/router/commit/b58c17b95a6a528bf88a16004ea6ddb514f382d5))
+- **unplugin:** unescape static parts of parsed paths ([#2981](https://github.com/vuejs/router/issues/2981)) ([4beb5b1](https://github.com/vuejs/router/commit/4beb5b1ddbbffe43aac4a16308253218a6d369cc))
+
+### Features
+
+- **experimental:** add trailingSlash to MatcherPatternPathStatic ([#2989](https://github.com/vuejs/router/issues/2989)) ([b69afde](https://github.com/vuejs/router/commit/b69afde15cbb83452386e0c4af2075cb27164901))
+- **unplugin:** expose compilePathMatcher and comparePathScore ([#2982](https://github.com/vuejs/router/issues/2982)) ([007e21b](https://github.com/vuejs/router/commit/007e21b503517755441ff556b73ae2356d27cd56))
+
+# [5.6.0](https://github.com/vuejs/router/compare/v5.5.3...v5.6.0) (2026-11-30)
+
+- feat(data-loaders)!: define colada loaders with query options (#2973) ([ee3cf31](https://github.com/vuejs/router/commit/ee3cf31c78784d60272e5f597553d45479c392b9)), closes [#2973](https://github.com/vuejs/router/issues/2973)
+
+### Code Refactoring
+
+- data loaders rewrite ([#2962](https://github.com/vuejs/router/issues/2962)) ([db91777](https://github.com/vuejs/router/commit/db917774e29940e76b0df330693b6e10e215017d)), closes [#2684](https://github.com/vuejs/router/issues/2684)
+
+### Features
+
+- default caseSensitive to false and warn when unset ([#2972](https://github.com/vuejs/router/issues/2972)) ([c02b98a](https://github.com/vuejs/router/commit/c02b98a4e5f3f204ca5f533f517b7b8b724ef2a4))
+- **unplugin:** add trailingSlash option ([#2968](https://github.com/vuejs/router/issues/2968)) ([140d407](https://github.com/vuejs/router/commit/140d4078940adee8b5950b2e674a245eedc4412f))
+- warn about unmatched locations on navigation only ([#2974](https://github.com/vuejs/router/issues/2974)) ([279f3d5](https://github.com/vuejs/router/commit/279f3d5f23ab24f0f5e9eea554275034c12cf6bc))
+
+### BREAKING CHANGES
+
+- `defineColadaLoader()` now takes a function that returns Pinia Colada query options. Loader options (`lazy`, `server`, `errors`) move to the last argument. The `signal` passed to `query` is now the one from Pinia Colada. The navigation signal is in the second argument of the function.
+
+  ```ts
+  // before
+  defineColadaLoader('/users/[id]', {
+    key: to => ['users', to.params.id],
+    query: (to, { signal }) => getUser(to.params.id, { signal }),
+    staleTime: 10_000,
+    lazy: true,
+  })
+
+  // after
+  defineColadaLoader(
+    '/users/[id]',
+    to => ({
+      key: ['users', to.params.id],
+      query: ({ signal }) => getUser(to.params.id, { signal }),
+      staleTime: 10_000,
+    }),
+    { lazy: true }
+  )
+  ```
+
+- the `commit` option of data loaders has been removed.
+  The `'immediate'` mode is gone and `'after-load'` is now the only
+  behavior. Remove the option from `defineBasicLoader()` and
+  `defineColadaLoader()` calls. The internal `DefineDataLoaderCommit`
+  type no longer exists.
+
+## [5.5.3](https://github.com/vuejs/router/compare/v5.5.2...v5.5.3) (2026-11-26)
+
+### Bug Fixes
+
+- default **VUE_OPTIONS_API** to true in the Node ESM entry ([#2966](https://github.com/vuejs/router/issues/2966)) ([7d18b23](https://github.com/vuejs/router/commit/7d18b2368e5aead9c9034406011b42edffb25be1))
+
+### Features
+
+- **experimental:** add caseSensitive option ([#2967](https://github.com/vuejs/router/issues/2967)) ([08ab48d](https://github.com/vuejs/router/commit/08ab48d6e2eac0858eb3c4b8a99c53a5444df661))
+
+## [5.5.2](https://github.com/vuejs/router/compare/v5.5.1...v5.5.2) (2026-11-26)
+
+- refactor(experimental)!: remove old NavigationResult ([1dc10db](https://github.com/vuejs/router/commit/1dc10db72acffa0366934a293050a1114e7f2807))
+
+### Bug Fixes
+
+- avoid runtime errors for warnings ([#2925](https://github.com/vuejs/router/issues/2925)) ([d61efff](https://github.com/vuejs/router/commit/d61efff3bb91e47dae97f80da981c1c4f9a152e5))
+- **experimental:** call root onRouteRendered for the initial navigation in vapor ([#2954](https://github.com/vuejs/router/issues/2954)) ([e5959ab](https://github.com/vuejs/router/commit/e5959ab09ae27c31cb67a1d5d363567bcfcac610))
+- **experimental:** capture browser scroll on native hash links ([#2929](https://github.com/vuejs/router/issues/2929)) ([d7f4784](https://github.com/vuejs/router/commit/d7f4784ea9f1a4e442592891015bddebc0ae5158))
+- **experimental:** isolate data loader context between SSR requests ([#2961](https://github.com/vuejs/router/issues/2961)) ([c258a4e](https://github.com/vuejs/router/commit/c258a4e56ffbb3f2fdc39ac9fbaaae8e5ca077a9))
+- **experimental:** keep slashes of splat params in sub segments ([#2951](https://github.com/vuejs/router/issues/2951)) ([b21b2e4](https://github.com/vuejs/router/commit/b21b2e41c0326775ee3f49db0b3fda3bf3ad3462))
+- **experimental:** omit empty arrays from normalized queries ([#2908](https://github.com/vuejs/router/issues/2908)) ([a11c389](https://github.com/vuejs/router/commit/a11c3896056e4c2a9d7d5f8ff1b35df2869c7068))
+- **experimental:** scroll again to the current hash with a router-link ([#2955](https://github.com/vuejs/router/issues/2955)) ([82b93d2](https://github.com/vuejs/router/commit/82b93d204c54052591c6c51f60e5561ae29bb144))
+- **experimental:** support vapor components in scroll restoration ([#2953](https://github.com/vuejs/router/issues/2953)) ([6c77578](https://github.com/vuejs/router/commit/6c775782b3ffaff194b60c1ef3477271adb5b574))
+- **experimental:** type missing query keys as undefined ([#2959](https://github.com/vuejs/router/issues/2959)) ([a13d167](https://github.com/vuejs/router/commit/a13d167d8a00f86573bcddcf93706b087e13263e))
+- **history:** only notify memory history moves with the actual delta ([#2826](https://github.com/vuejs/router/issues/2826)) ([7b2cd86](https://github.com/vuejs/router/commit/7b2cd8644007914b783fab971e4589e935d39af6))
+- **matcher:** keep inherited required param passed as null ([d9ffcf0](https://github.com/vuejs/router/commit/d9ffcf0f4ba21afa34e13b9b8136e165b8a76009))
+- **matcher:** remove descendants of grouping records ([#2904](https://github.com/vuejs/router/issues/2904)) ([1fb1f53](https://github.com/vuejs/router/commit/1fb1f53acf4b2c10c1156f408d52939dbf857541))
+- **matcher:** remove optional params passed as null or undefined ([#2900](https://github.com/vuejs/router/issues/2900)) ([33d9252](https://github.com/vuejs/router/commit/33d9252dd13dfd961528754de4f9876f240a0f38))
+- **matcher:** throw for repeatable params that are not alone in their segment ([bfef54f](https://github.com/vuejs/router/commit/bfef54f68ecb20792dcbfd1a93d9006b63415237))
+- **matcher:** use a diagnostic for repeatable params not alone in their segment ([#2952](https://github.com/vuejs/router/issues/2952)) ([e90f506](https://github.com/vuejs/router/commit/e90f506ce7bb2c192a64f5dd42928f871b2c5b33))
+- optional params as sub-segments ([#2915](https://github.com/vuejs/router/issues/2915)) ([c80eaae](https://github.com/vuejs/router/commit/c80eaae79de593a7f17cf8aca472144edc66b959))
+- **unplugin:** build the matcher from the definePage path override ([#2899](https://github.com/vuejs/router/issues/2899)) ([abd1b76](https://github.com/vuejs/router/commit/abd1b76535b9507f91a10101415aa4f336e568a1))
+- **unplugin:** strip invalid characters from param names ([#2919](https://github.com/vuejs/router/issues/2919)) ([c2fefdf](https://github.com/vuejs/router/commit/c2fefdf09142178fe1be427abec8afd8ac67f9f2))
+
+### Features
+
+- **experimental:** normalize string locations with new URL ([#2932](https://github.com/vuejs/router/issues/2932)) ([d0343fa](https://github.com/vuejs/router/commit/d0343faf3716c6d0c137e0bff4fe05018ca7c029)), closes [#561](https://github.com/vuejs/router/issues/561)
+- expose encoding helpers with _ prefix ([#2910](https://github.com/vuejs/router/issues/2910)) ([7d465db](https://github.com/vuejs/router/commit/7d465db97da3e20f37ec4d588c0a8957b6ba76d2))
+- expose internal _parseURL and_stringifyURL ([#2912](https://github.com/vuejs/router/issues/2912)) ([d293d6d](https://github.com/vuejs/router/commit/d293d6d5260464ea800341b49a705c40031600f6))
+- expose internal _stripBase helper ([#2911](https://github.com/vuejs/router/issues/2911)) ([6d76a8b](https://github.com/vuejs/router/commit/6d76a8b7b4c62538359a6855221cadc2ae89e20b))
+- expose internal RouterLink click guard helper ([#2913](https://github.com/vuejs/router/issues/2913)) ([89b72fb](https://github.com/vuejs/router/commit/89b72fb19ab84e3def83ddd2e00b6dc9ef9cce0f))
+- **types:** export RouterLinkSlotScope type ([#2917](https://github.com/vuejs/router/issues/2917)) ([2c73755](https://github.com/vuejs/router/commit/2c73755d2ad33ee9ef5b93fd182b1763fbaea663))
+- vapor mode ([#2944](https://github.com/vuejs/router/issues/2944)) ([1a73ce0](https://github.com/vuejs/router/commit/1a73ce003f701cb358a1df30af82191234dc8a87))
+- warn against invalid repeatable subsegments ([#2931](https://github.com/vuejs/router/issues/2931)) ([bde7f6a](https://github.com/vuejs/router/commit/bde7f6a551db5c1d51a6ee83b5eee2b545b394e1))
+
+### BREAKING CHANGES
+
+- **experimental:** outside of a `<RouterView>`, `onRouteRendered()` and
+  `useScrollRestoration()` are no longer called for the initial navigation
+  when the app is mounted after `router.isReady()`. Move
+  `useScrollRestoration()` to a layout or page component inside a
+  `<RouterView>`. If a component outside of a `<RouterView>` must handle the
+  initial navigation, call the returned `scroll()` in `onMounted()`, or call
+  your `onRouteRendered()` callback in `onMounted()` with
+  `router.currentRoute.value`.
+- replace usage of `new NavigationResult(to)` with
+  `reroute(to)`
+
 ## [5.5.1](https://github.com/vuejs/router/compare/v5.5.0...v5.5.1) (2026-11-13)
 
 - perf(experimental)!: avoid full stack traces for match misses ([3176a5c](https://github.com/vuejs/router/commit/3176a5c9bf5b19dad48ea77f70528abc37181b9a))
@@ -186,7 +471,7 @@
 - **experimental:** these are now replaced by `defineParamParser` and
   `defineParamParserRaw`. They should cover more use cases in a more
   intuitive way. Feedback is welcome. See
-  https://router.vuejs.org/experimental/param-parsers.html
+  <https://router.vuejs.org/experimental/param-parsers.html>
 
 ## [5.0.7](https://github.com/vuejs/router/compare/v5.0.6...v5.0.7) (2026-05-13)
 

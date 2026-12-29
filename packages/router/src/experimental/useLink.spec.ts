@@ -4,11 +4,12 @@
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { defineComponent, h, ref } from 'vue'
 import { afterEach, describe, expect, it } from 'vitest'
-import { RouterView } from '../RouterView'
+import { RouterView } from './RouterView'
 import { useLink, type UseLinkOptions } from './RouterLink'
 import { createLinkTestRouter } from '../tests/link-router'
 import { experimental_createRouter, normalizeRouteRecord } from './router'
 import { createFixedResolver } from './route-resolver/resolver-fixed'
+import { createDynamicResolver } from './route-resolver/resolver-dynamic'
 import { MatcherPatternPathDynamic } from './route-resolver/matchers/matcher-pattern'
 import { createMemoryHistory } from '../history/memory'
 import { mockWarn } from '../tests/vitest-mock-warn'
@@ -73,6 +74,26 @@ describe('experimental useLink', () => {
     expect('VUE_ROUTER_R0050').toHaveBeenWarned()
   })
 
+  it('follows routes added and removed from a dynamic resolver', async () => {
+    const resolver = createDynamicResolver([
+      { name: 'home', path: '/', components: { default: Page } },
+    ])
+    const router = experimental_createRouter({
+      history: createMemoryHistory(),
+      resolver,
+    })
+    const { link } = await withLink({ to: '/later' }, '/', router)
+    expect(link.route.value.matched).toHaveLength(0)
+    resolver.addRoute({
+      name: 'later',
+      path: '/later',
+      components: { default: Page },
+    })
+    expect(link.route.value.name).toBe('later')
+    resolver.removeRoute('later')
+    expect(link.route.value.matched).toHaveLength(0)
+  })
+
   describe('optional params', () => {
     // /about/:mode(test)?
     const createAboutRouter = () =>
@@ -107,7 +128,6 @@ describe('experimental useLink', () => {
         createAboutRouter()
       )
       expect(link.isActive.value).toBe(false)
-      expect('No match found').toHaveBeenWarned()
     })
   })
 })

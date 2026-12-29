@@ -54,6 +54,12 @@ export const diagnostics = /*#__PURE__*/ defineDiagnostics({
         `Cannot resolve a relative location without a "name": there is no current location, or the current location has no route. This crashes in production.\nLocation: ${stringifyRoute(p.location)}`,
       fix: 'Pass the location it is relative to as the second argument of resolve(), or use a location with a "name" or an absolute "path".',
     },
+    VUE_ROUTER_R0132: {
+      why: (p: { name: string }) =>
+        `The current route "${p.name}" was replaced. The relative location is resolved against the removed record.`,
+      fix: 'Navigate again after you add or remove routes, e.g. router.replace(router.currentRoute.value.fullPath).',
+      docs: 'https://router.vuejs.org/guide/advanced/dynamic-routing.html#Adding-routes',
+    },
     VUE_ROUTER_R0125: {
       why: (p: { name: string }) =>
         `The params, query, or hash do not match the route "${p.name}".`,
@@ -72,10 +78,14 @@ export const diagnostics = /*#__PURE__*/ defineDiagnostics({
     },
     // --- experimental/route-resolver/resolver-fixed.ts ---
     VUE_ROUTER_D0002: {
-      why: (p: { key: string; value: string }) =>
-        `The query value of "${p.key}" is not an array (${p.value}). Non array query values are deprecated in the experimental router.`,
-      fix: (p: { key: string; value: string }) =>
-        `Wrap the value in an array: \`{ ${JSON.stringify(p.key)}: [${p.value}] }\`. Use undefined to remove the key.`,
+      why: (p: { values: { key: string; value: string }[] }) =>
+        `Non array query values are deprecated in the experimental router: ${p.values
+          .map(({ key, value }) => `"${key}" (${value})`)
+          .join(', ')}.`,
+      fix: (p: { values: { key: string; value: string }[] }) =>
+        `Wrap each value in an array: \`{ ${p.values
+          .map(({ key, value }) => `${JSON.stringify(key)}: [${value}]`)
+          .join(', ')} }\`. Use undefined to remove the key.`,
     },
     // experimental/RouterLink.ts
     VUE_ROUTER_D0003: {
@@ -103,8 +113,8 @@ export const diagnostics = /*#__PURE__*/ defineDiagnostics({
       fix: 'Remove the leading slashes from the location or fix the route configuration.',
     },
     VUE_ROUTER_R0004: {
-      why: (p: { path: RouteLocationRaw }) =>
-        `No match found for location with path "${stringifyRoute(p.path)}"`,
+      why: (p: { location: Parameters<typeof stringifyRoute>[0] }) =>
+        `No match found for location "${stringifyRoute(p.location)}"`,
       fix: 'Add a route matching this path or check for typos in the location.',
       docs: 'https://router.vuejs.org/guide/essentials/dynamic-matching.html#Catch-all-404-Not-found-Route',
     },
@@ -195,29 +205,29 @@ export const diagnostics = /*#__PURE__*/ defineDiagnostics({
       docs: 'https://router.vuejs.org/guide/essentials/nested-routes.html',
     },
     VUE_ROUTER_R0027: {
-      why: (p: { name: string; path: string; received: string }) =>
-        `Component "${p.name}" in record with path "${p.path}" is not` +
+      why: (p: { name: string; record: string; received: string }) =>
+        `Component "${p.name}" in ${p.record} is not` +
         ` a valid component. Received "${p.received}".`,
       fix: 'Pass a component or a function returning a Promise that resolves to one.',
     },
     VUE_ROUTER_R0028: {
-      why: (p: { name: string; path: string }) =>
-        `Component "${p.name}" in record with path "${p.path}" is a ` +
+      why: (p: { name: string; record: string }) =>
+        `Component "${p.name}" in ${p.record} is a ` +
         `Promise instead of a function that returns a Promise. This will break in ` +
         `production if not fixed.`,
       fix: `Defer the import in an arrow function so it loads lazily: write "() => import('./MyPage.vue')", not "import('./MyPage.vue')".`,
       docs: 'https://router.vuejs.org/guide/advanced/lazy-loading.html',
     },
     VUE_ROUTER_R0029: {
-      why: (p: { name: string; path: string }) =>
-        `Component "${p.name}" in record with path "${p.path}" is defined ` +
+      why: (p: { name: string; record: string }) =>
+        `Component "${p.name}" in ${p.record} is defined ` +
         `using "defineAsyncComponent()".`,
       fix: `Drop the wrapper and pass "() => import('./MyPage.vue')" directly; the router handles lazy components itself.`,
       docs: 'https://router.vuejs.org/guide/advanced/lazy-loading.html#Relationship-to-async-components',
     },
     VUE_ROUTER_R0030: {
-      why: (p: { name: string; path: string }) =>
-        `Component "${p.name}" in record with path "${p.path}" is a function that does not return a Promise. This will break in production if not fixed.`,
+      why: (p: { name: string; record: string }) =>
+        `Component "${p.name}" in ${p.record} is a function that does not return a Promise. This will break in production if not fixed.`,
       fix: 'Return a dynamic import (`() => import("./MyPage.vue")`) from the function, or add a `displayName` if it is a functional component.',
       docs: 'https://router.vuejs.org/guide/advanced/lazy-loading.html',
     },
@@ -312,6 +322,17 @@ export const diagnostics = /*#__PURE__*/ defineDiagnostics({
       fix: 'Give each param a unique name within the path.',
       docs: 'https://router.vuejs.org/guide/essentials/route-matching-syntax.html',
     },
+    VUE_ROUTER_R0091: {
+      why: (p: { name: string; path: string }) =>
+        `The param "${p.name}" in path "${p.path}" has a numeric name. Numeric names are not supported and can assign values to the wrong params.`,
+      fix: 'Start the param name with a letter or an underscore, e.g. ":p1".',
+    },
+    VUE_ROUTER_R0092: {
+      why: (p: { name: string; path: string }) =>
+        `The param "${p.name}" in path "${p.path}" is a repeatable splat. "(.*)" already matches any number of segments.`,
+      fix: (p: { name: string }) =>
+        `Remove the trailing "*": use ":${p.name}(.*)". The param becomes a string instead of an array.`,
+    },
 
     // --- matcher/index.ts ---
     VUE_ROUTER_R0100: {
@@ -362,6 +383,27 @@ export const diagnostics = /*#__PURE__*/ defineDiagnostics({
         `Omit "${p.param}" to keep its current value, or pass a new value.`,
     },
 
+    // --- matcher/pathTokenizer.ts ---
+    VUE_ROUTER_R0131: {
+      why: (p: { param: string; path: string }) =>
+        `The repeatable param "${p.param}" in "${p.path}" is not alone in its segment. This throws a generic SyntaxError in production.`,
+      fix: 'Put the repeatable param in its own segment, e.g. "/users/:ids+".',
+      docs: 'https://router.vuejs.org/guide/essentials/route-matching-syntax.html#Repeatable-params',
+    },
+
+    // --- experimental/route-resolver/resolver-dynamic.ts ---
+    VUE_ROUTER_R0133: {
+      why: 'A route has a custom path matcher. createDynamicResolver() cannot rank it, so its position in the matched routes is not reliable.',
+      fix: 'Use a string path, a MatcherPatternPathStatic, or a MatcherPatternPathDynamic. To control the order yourself, use createFixedResolver().',
+    },
+
+    // --- experimental/options-api.ts ---
+    VUE_ROUTER_R0134: {
+      why: 'The OptionsApiPlugin is installed but the Options API is disabled (__VUE_OPTIONS_API__ is false). The plugin does nothing.',
+      fix: 'Remove the plugin, or enable the Options API in your bundler config.',
+      docs: 'https://router.vuejs.org/experimental/router-resolver.html#Options-API',
+    },
+
     // --- history/hash.ts ---
     VUE_ROUTER_R0110: {
       why: `A hash base must end with a "#"`,
@@ -403,12 +445,6 @@ export const diagnostics = /*#__PURE__*/ defineDiagnostics({
       fix: 'Replace `return new NavigationResult(to)` with `reroute(to)`, which throws internally to reroute.',
       docs: 'https://router.vuejs.org/data-loaders/navigation-aware.html#Controlling-the-navigation-with-reroute-',
     },
-    VUE_ROUTER_R1003: {
-      why: (p: { key: string | undefined }) =>
-        `Loader "${p.key}"'s "commit()" was called but there is no staged data.`,
-      fix: 'Ensure the loader resolved before calling `commit()`.',
-      docs: 'https://router.vuejs.org/data-loaders/defining-loaders.html#Delaying-data-updates-with-commit',
-    },
     VUE_ROUTER_R1004: {
       why: (p: { key: string }) =>
         'A loader returned a NavigationResult but is not registered on the route.' +
@@ -421,12 +457,6 @@ export const diagnostics = /*#__PURE__*/ defineDiagnostics({
         `Data loader "${p.key}" has itself as parent. This shouldn't be happening.`,
       fix: 'Report a bug with a minimal reproduction at https://github.com/vuejs/router/.',
     },
-    VUE_ROUTER_R1006: {
-      why: (p: { key: string }) =>
-        `A query was defined with the same key as the loader "[${p.key}]".\nSee https://pinia-colada.esm.dev/#TODO`,
-      fix: 'If the key is meant to match, use the data loader directly; otherwise rename the `useQuery()` key so it no longer collides.',
-      docs: 'https://router.vuejs.org/data-loaders/colada.html',
-    },
     VUE_ROUTER_R1007: {
       why: 'Data Loader was setup twice.',
       fix: 'Register `DataLoaderPlugin` a single time via `app.use()`.',
@@ -435,11 +465,6 @@ export const diagnostics = /*#__PURE__*/ defineDiagnostics({
     VUE_ROUTER_R1008: {
       why: 'Data Loader is experimental and subject to breaking changes in the future.',
       docs: 'https://router.vuejs.org/data-loaders.html',
-    },
-    VUE_ROUTER_R1009: {
-      why: 'Returning a NavigationResult from a loader is deprecated.',
-      fix: 'Call `reroute(to)` inside the loader instead of returning `new NavigationResult(to)`; it throws internally to reroute.',
-      docs: 'https://router.vuejs.org/data-loaders/navigation-aware.html#Controlling-the-navigation-with-reroute-',
     },
   },
 })

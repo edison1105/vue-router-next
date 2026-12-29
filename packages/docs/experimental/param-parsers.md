@@ -10,7 +10,7 @@ Param parsers transform raw URL strings into rich JS values (and back) for **pat
 
 ## The problem (current way)
 
-In the stable router, params and query come in as `string | string[] | null`. You either:
+In the classic router, params and query come in as `string | string[] | null`. You either:
 
 - pin a regex inline: `path: '/users/:id(\\d+)'`. Still typed as `string`, no parsing.
 - coerce by hand inside the component: `const id = Number(route.params.id)`.
@@ -43,6 +43,11 @@ export default defineConfig({
 
 `src/params` is the default directory when setting `paramParsers` to `true`, but you can point `dir` to any project-relative folder, or to an array of folders.
 
+The plugin scans only the top level of each folder (no nested folders). Use `include` and `exclude` to select the files:
+
+- `include`: glob pattern(s) of parser files. Defaults to `['*.ts']`.
+- `exclude`: glob pattern(s) to skip. Defaults to `['*.test.{ts,js}', '*.spec.{ts,js}']`, so tests can live next to their parsers.
+
 ## Built-in parsers
 
 | Name     | Path | Query | Hash | Type      |
@@ -51,19 +56,26 @@ export default defineConfig({
 | `bool`   |  ✅  |  ✅   |  ✅  | `boolean` |
 | `string` |  ✅  |  ✅   |  ✅  | `string`  |
 
-`string` is the default param parser and does nothing. It's equivalent to not setting the parser.
+- `int` accepts only safe integers (`42`, `-1`). Floats, empty values, and other text do not match.
+- `bool` accepts only `true` and `false`. Other values, including empty ones (`?flag`), do not match.
+- `string` is the default param parser and does nothing. It's equivalent to not setting the parser.
 
-```vue
+A custom parser with the same file name as a built-in one (e.g. `src/params/int.ts`) replaces it.
+
+```vue twoslash
 <!-- src/pages/users/[id=int].vue -->
 <script setup lang="ts">
-const route = useRoute('/users/[id=int]')
+// @page: src/pages/users/[id=int].vue
+const route = useRoute()
 route.params.id // number
 </script>
 ```
 
 ## Defining custom parsers
 
-You define param parsers as modules exporting a `parser` in the configured param parser directory. The file name is the parser name you use in routes. For example, `src/params/uuid.ts` exports a `parser` that validates UUIDs and can be used as `[id=uuid]` in route files.
+You define param parsers as modules exporting a `parser` in the configured param parser directory. The file name is the parser name you use in routes. For example, `src/params/uuid.ts` exports a `parser` that validates UUIDs and can be used as `[id=uuid]` in route files. The name is the file name as it is: `src/params/test-set.ts` is used as `[ids=test-set]`.
+
+Define the `parser` export in the file itself. If you re-export it from another module (`export { parser } from './other'`), the plugin cannot detect a `defineParamParserRaw()` parser and warns, because the generated types can be wrong.
 
 A parser is just an object with a _getter_ and a _setter_. Vue Router provides three helpers: [`defineParamParser()`](#defineParamParser), [`defineParamParserRaw()`](#defineParamParserRaw), and [`defineHashParamParser()`](#defineHashParamParser).
 
@@ -106,12 +118,19 @@ This gives us the possibility to transform a param to a number (including floats
 
 The logic of the param parser is simple because `defineParamParser()` handles the underlying transformation between single/array/nullish values. You just define how to get from a single string to your desired type and back.
 
-To remove an optional path param, pass `null` when navigating.
+To remove an optional path param, pass `null` when navigating. A named location without the param also removes it.
 
 ### `defineParamParserRaw`
 
 `defineParamParserRaw` gives full control over the transformation. You must handle every shape (`null`, `undefined`, single, array) yourself, but in exchange you can collapse them all into one output type (e.g. always return a `Set<string>`, whether the input was missing, a single value, or an array).
 Below, the result is always a `Set<string>`, regardless of whether the URL provided nothing, one value, or many.
+
+What `get` receives depends on where you use the parser:
+
+- Path param: a `string`, `null` for an absent optional param, or a `string[]` for a repeatable param (`[]` when it is absent).
+- Query param: always an array of strings (`[]` when the key is absent). A key without a value (`?k`) gives `['']`. If the key is absent and the param has a `default`, `get` is not called. The plugin always uses `format: 'array'` for raw parsers. If you set `format: 'value'`, it ignores it and logs a warning when the app starts.
+
+`set` never receives `null` or `undefined`: the router removes the param instead.
 
 ```ts
 // src/params/test-set.ts
@@ -121,9 +140,7 @@ import { defineParamParserRaw } from 'vue-router/experimental'
 export const parser = defineParamParserRaw<Set<string>>({
   get: value => {
     if (value == null) return new Set()
-    return new Set(
-      Array.isArray(value) ? value.filter(v => v != null) : [value]
-    )
+    return new Set(Array.isArray(value) ? value : [value])
   },
   set: value => [...value],
 })
@@ -136,9 +153,7 @@ While you can also return `null`, `undefined`, or a simple _string_ from `set`, 
 export const parser = defineParamParserRaw<Set<string>>({
   get: value => {
     if (value == null) return new Set()
-    return new Set(
-      Array.isArray(value) ? value.filter(v => v != null) : [value]
-    )
+    return new Set(Array.isArray(value) ? value : [value])
   },
   // empty Set → [] → param omitted, single → ['one'], many → ['a', 'b']
   set: value => [...value],
@@ -147,11 +162,11 @@ export const parser = defineParamParserRaw<Set<string>>({
 
 Here is a table of the different meaningful combinations of return values from `set` and how the router treats them for path and query params:
 
-| `set` returns        | Path param                | Query param                                                               |
-| -------------------- | ------------------------- | ------------------------------------------------------------------------- |
-| `null` / `undefined` | param is omitted          | param is omitted (`undefined`) or rendered without a value (`null`, `?k`) |
-| `string`             | single segment (`/value`) | single entry (`?k=value`)                                                 |
-| `string[]`           | repeatable (`/a/b/c`)     | repeated entries (`?k=a&k=b`)                                             |
+| `set` returns        | Path param                | Query param                   |
+| -------------------- | ------------------------- | ----------------------------- |
+| `null` / `undefined` | param is omitted          | param is omitted              |
+| `string`             | single segment (`/value`) | single entry (`?k=value`)     |
+| `string[]`           | repeatable (`/a/b/c`)     | repeated entries (`?k=a&k=b`) |
 
 :::
 
@@ -175,9 +190,36 @@ export const parser = defineHashParamParser<{ heading: string; tab: string }>({
 })
 ```
 
+### `defineQueryParser`
+
+`defineQueryParser` defines a parser that reads the whole query and adds several params to `route.params`. Use it when params depend on each other or when the query keys are not known in advance, e.g. a set of filters:
+
+```ts
+// src/params/search.ts
+import { defineQueryParser } from 'vue-router/experimental'
+
+export const parser = defineQueryParser({
+  get: query => ({
+    q: query.q?.[0] ?? '',
+    tags: query.tag ?? [],
+  }),
+  set: ({ q, tags }) => ({ q: q || undefined, tag: tags }),
+})
+```
+
+- `get` receives the whole query: each key has an array of strings. It returns the params to add. Call `miss()` or return `null` to not match the route (see [Errors](#Errors)).
+- `set` receives all the params of the route and returns the query keys to write. A nullish value or an empty array removes the key. Keys that `set` does not return keep their current value, so return `undefined` for a key to remove it.
+- The type of `get`'s result types `route.params`, and also the argument of `set`, i.e. the params accepted when navigating.
+
+Query parsers live in the same folders as param parsers. Use them only in [`$parsers`](#Query-parsers): as the parser of a single param, their name is a missing parser.
+
 ## Errors
 
 Call `miss(reason?)` in `get` to mark the value as not matching. The router skips the route (treat it like a 404 candidate). If `get` throws any other error, the router also skips the route, but in development it logs a warning because the error is probably a bug.
+
+This applies to path params and to `required` query and hash params. For optional query and hash params, any error in `get` does not skip the route: the param falls back to its `default`, or to `undefined`. The router does not log a warning in this case.
+
+A [query parser](#defineQueryParser) has no `default` or `required` option, so it behaves like a required param: an error in `get`, or a `null` result, skips the route. In a `_parent.vue` file, it also skips all its child pages. To keep matching with an invalid value, return a fallback value from `get` instead.
 
 ## Standard Schema (Zod / Valibot)
 
@@ -192,6 +234,31 @@ export const parser = z.coerce.number().int().min(1).max(12)
 ::: warning
 Standard Schema is one-way: it parses input but cannot serialize back. The router stringifies the value with `String(value)` when navigating, so this only works when `String(parsed) === original`. See [standard-schema#14](https://github.com/standard-schema/standard-schema/issues/14). For anything more complex, use `defineParamParser` with an explicit `set`.
 :::
+
+The schema must validate synchronously. In development, an async schema throws an error. A validation issue is a `miss()`: its messages become the reason.
+
+A [query parser](#defineQueryParser) also accepts a schema as `get`:
+
+```ts
+// src/params/list-options.ts
+import { z } from 'zod'
+import { defineQueryParser } from 'vue-router/experimental'
+
+export const parser = defineQueryParser({
+  get: z.object({
+    tags: z.array(z.string()).default([]),
+    sort: z
+      .tuple([z.enum(['asc', 'desc'])])
+      .transform(([sort]) => sort)
+      .default('asc'),
+  }),
+  set: ({ tags, sort }) => ({ tags, sort }),
+})
+```
+
+- The schema receives the whole query, where each value is an array of strings. Use arrays or tuples for the values, e.g. `z.tuple([z.string()])` for one value.
+- `set` stays required: a schema cannot write the query back.
+- A validation issue skips the route, like a [`miss()`](#Errors). Users often change the query by hand, so use `.catch()` on a field to fall back to a value instead, e.g. `z.tuple([z.enum(['asc', 'desc'])]).transform(([sort]) => sort).catch('asc')`.
 
 ## Using parsers in routes
 
@@ -211,6 +278,26 @@ definePage({
 })
 </script>
 ```
+
+Set the parser to `null` to remove the parser of the file name (e.g. use `id: null` in `[id=int].vue` to get a `string` again).
+
+`params.path` only changes the params of the page's own path segment. Usually, this segment comes from the file name. If the page sets a `path` override in `definePage()`, the override replaces the file name, and `params.path` changes the params of the override instead. This also works on a page with a static file name:
+
+```vue
+<!-- src/pages/latest.vue -->
+<script setup lang="ts">
+definePage({
+  path: '/:id',
+  params: {
+    path: {
+      id: 'int',
+    },
+  },
+})
+</script>
+```
+
+`params.path` never changes the params of a folder. Declare a param of a folder (e.g. `tab` in `src/pages/settings/[[tab]]/[[subtab]].vue`) in the parent component of that folder: `settings/[[tab]]/_parent.vue`, or [`settings/[[tab]].vue`](../file-based-routing/file-based-routing#Parent-components-next-to-route-folders) if it exists. Its child pages get the same param. If the folder has no parent component, create a [`_parent.vue`](../file-based-routing/file-based-routing#Nested-Routes) that renders its children with `<RouterView>`.
 
 Use the object form to also restrict the values the param matches with a custom regexp:
 
@@ -235,7 +322,7 @@ The regexp is inserted as a group inside the regexp of the whole path, so it mus
 - It must not contain capturing groups, use `(?:...)` instead.
 - It must not match an empty value (e.g. `/a*/`).
 - Do not use anchors like `^` or `$`: they apply to the whole path, not to the param value.
-- Its flags are ignored: paths are always matched case-insensitively.
+- Its flags are ignored: paths are matched case-insensitively unless you set the `caseSensitive` option of the plugin to `true`.
 
 For repeatable params, each value must match the regexp, so the regexp should not match `/` (e.g. use `[^/]+` instead of `.+`). Set `re` to `null` to use the default regexp.
 
@@ -252,6 +339,8 @@ definePage({
       page: { parser: 'int', format: 'value', default: 1 },
       // array form: ?tag=a&tag=b → ['a','b']
       tag: { parser: 'string', format: 'array' },
+      // shorthand for { parser: 'bool' }
+      expanded: 'bool',
     },
   },
 })
@@ -262,10 +351,45 @@ Options per query field:
 
 - `parser`: parser name (from `src/params/*`). Omit for raw string.
 - `format`: `'value'` (single, takes the **last** value if the URL has several) or `'array'`.
-- `default`: value or `() => value` used when the param is missing or parsing fails and it's not required.
-- `required`: rejects a match if the param is absent (instead of using `default`).
+- `default`: value or `() => value` used when the param is missing, when `get` throws (e.g. `int` with `?page`, a key without a value), or when `get` returns `undefined` or `null`.
+- `required`: rejects the match in these same cases instead. You cannot use it with `default`.
+
+Without `default` or `required`, a missing or invalid `format: 'value'` param is `undefined` (e.g. `route.params.page` is `number | undefined`). For a key without a value, `get` receives `''`. The built-in parsers reject `''`, so with `bool`, `?active=true` gives `true` but `?active` gives `undefined`. Set a `default` to get a value instead (e.g. `default: false` makes `?active` and a missing key `false`), or write a [custom parser](#defineParamParser) that accepts `''`.
+
+A `format: 'array'` param is never `undefined`. When `get` throws:
+
+- a `required` param rejects the match.
+- a param with a `default` uses the `default`.
+- an optional param without a `default` calls `get([])` again. Without a parser, or with `int`, `bool`, or `string`, the result is `[]` (e.g. `int` with `?ids=abc`). This way, `route.params.ids` is always an array (e.g. `number[]`).
+
+::: danger
+When a `format: 'array'` param is missing, the router uses the `default` and does not call `get`. Without a `default`, the router gives `[]` to `get`. For this reason, a parser used with `format: 'array'` must not throw for `[]`: it must return its empty value (e.g. `new Set()`). If it throws, the route does not match, even when the param is missing from the URL.
+:::
 
 To remove an optional query param or one with a `default`, set it to `undefined` when navigating (e.g. `router.push({ params: { page: undefined } })`). The key is removed from the URL and `route.params.page` falls back to the `default`. Other query keys are kept.
+
+Query keys that you do not declare stay in `route.query` as arrays. To read one of them as a single string, use `String(route.query.q ?? '')`. See [Query values are arrays](./router-resolver.md#Query-values-are-arrays).
+
+### Query parsers
+
+List the [query parsers](#defineQueryParser) of a page in the `$parsers` key of `params.query`:
+
+```vue
+<script setup lang="ts">
+definePage({
+  params: {
+    query: {
+      $parsers: ['search', 'pagination'],
+      sort: { parser: 'string', default: 'date' },
+    },
+  },
+})
+</script>
+```
+
+Give each param one name in the whole chain of routes: a query parser of a `_parent.vue` file and a query param of a child page must not give the same param. Otherwise the param has a different value in the parent component depending on the child page, and its type becomes `never`.
+
+Like query params, query parsers of a `_parent.vue` file apply to its child pages.
 
 ### Hash params
 
@@ -298,7 +422,7 @@ definePage({
 ```
 
 ```ts
-// in another page: hash: { section: 'section' }
+// in another page component: hash: { section: 'section' }
 router.push({
   name: '/guide',
   params: { section: { heading: 'setup', tab: 'vue' } },

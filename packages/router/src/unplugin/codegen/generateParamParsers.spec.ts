@@ -8,12 +8,13 @@ import {
   generateParamParserOptions,
   generatePathParamsOptions,
   generateCustomParamParsersList,
-  generateNormalizedParamParsersDeclarations,
-  isRawParamParserSource,
+  generateParamParserDeclarations,
+  getParamParserKind,
+  generateQueryParsersList,
   scanParamParserFiles,
-  type ParamParsersMap,
+  type ParamParserRegistry,
 } from './generateParamParsers'
-import { PrefixTree } from '../core/tree'
+import { createRootTreeNode } from '../core/tree'
 import { DEFAULT_PARAM_PARSERS_OPTIONS, resolveOptions } from '../options'
 import { ImportsMap } from '../core/utils'
 import type { TreePathParam } from '../core/treeNodeValue'
@@ -24,34 +25,35 @@ import { join } from 'node:path'
 
 const DEFAULT_OPTIONS = resolveOptions({})
 
+mockWarn()
+
 describe('warnMissingParamParsers', () => {
-  mockWarn()
   it('shows no warnings for routes without param parsers', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('users', 'users.vue')
     tree.insert('posts/[id]', 'posts/[id].vue')
 
-    const paramParsers: ParamParsersMap = new Map()
+    const paramParsers: ParamParserRegistry = new Map()
 
     warnMissingParamParsers(tree, paramParsers)
   })
 
   it('shows no warnings for native parsers', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('users/[id=int]', 'users/[id=int].vue')
     tree.insert('posts/[active=bool]', 'posts/[active=bool].vue')
     tree.insert('blog/[slug=string]', 'blog/[slug=string].vue')
 
-    const paramParsers: ParamParsersMap = new Map()
+    const paramParsers: ParamParserRegistry = new Map()
 
     warnMissingParamParsers(tree, paramParsers)
   })
 
   it('warns for missing custom parsers', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('users/[id=uuid]', 'users/[id=uuid].vue')
 
-    const paramParsers: ParamParsersMap = new Map()
+    const paramParsers: ParamParserRegistry = new Map()
 
     warnMissingParamParsers(tree, paramParsers)
 
@@ -61,17 +63,14 @@ describe('warnMissingParamParsers', () => {
   })
 
   it('shows no warnings when custom parsers exist in map', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('users/[id=uuid]', 'users/[id=uuid].vue')
 
-    const paramParsers: ParamParsersMap = new Map([
+    const paramParsers: ParamParserRegistry = new Map([
       [
         'uuid',
         {
-          name: 'uuid',
-          typeName: 'Param_uuid',
-          relativePath: 'parsers/uuid',
-          absolutePath: '/path/to/parsers/uuid',
+          filePath: '/path/to/parsers/uuid',
         },
       ],
     ])
@@ -82,33 +81,33 @@ describe('warnMissingParamParsers', () => {
 
 describe('collectMissingParamParsers', () => {
   it('returns empty array for routes without param parsers', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('users', 'users.vue')
     tree.insert('posts/[id]', 'posts/[id].vue')
 
-    const paramParsers: ParamParsersMap = new Map()
+    const paramParsers: ParamParserRegistry = new Map()
 
     const result = collectMissingParamParsers(tree, paramParsers)
     expect(result).toEqual([])
   })
 
   it('returns empty array for native parsers', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('users/[id=int]', 'users/[id=int].vue')
     tree.insert('posts/[active=bool]', 'posts/[active=bool].vue')
     tree.insert('blog/[slug=string]', 'blog/[slug=string].vue')
 
-    const paramParsers: ParamParsersMap = new Map()
+    const paramParsers: ParamParserRegistry = new Map()
 
     const result = collectMissingParamParsers(tree, paramParsers)
     expect(result).toEqual([])
   })
 
   it('collects missing custom parsers with route and file info', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('users/[id=uuid]', 'users/[id=uuid].vue')
 
-    const paramParsers: ParamParsersMap = new Map()
+    const paramParsers: ParamParserRegistry = new Map()
 
     const result = collectMissingParamParsers(tree, paramParsers)
     expect(result).toEqual([
@@ -121,17 +120,14 @@ describe('collectMissingParamParsers', () => {
   })
 
   it('returns empty array when custom parsers exist in map', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('users/[id=uuid]', 'users/[id=uuid].vue')
 
-    const paramParsers: ParamParsersMap = new Map([
+    const paramParsers: ParamParserRegistry = new Map([
       [
         'uuid',
         {
-          name: 'uuid',
-          typeName: 'Param_uuid',
-          relativePath: 'parsers/uuid',
-          absolutePath: '/path/to/parsers/uuid',
+          filePath: '/path/to/parsers/uuid',
         },
       ],
     ])
@@ -141,11 +137,11 @@ describe('collectMissingParamParsers', () => {
   })
 
   it('collects multiple missing parsers from different routes', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('users/[id=uuid]', 'users/[id=uuid].vue')
     tree.insert('posts/[slug=slug]', 'posts/[slug=slug].vue')
 
-    const paramParsers: ParamParsersMap = new Map()
+    const paramParsers: ParamParserRegistry = new Map()
 
     const result = collectMissingParamParsers(tree, paramParsers)
     expect(result).toHaveLength(2)
@@ -160,72 +156,90 @@ describe('collectMissingParamParsers', () => {
       filePaths: ['posts/[slug=slug].vue'],
     })
   })
+
+  it('collects a missing parser once, on the route that declares it', () => {
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
+    tree.insert('users/[id=uuid]/a', 'users/[id=uuid]/a.vue')
+    tree.insert('users/[id=uuid]/b', 'users/[id=uuid]/b.vue')
+    tree
+      .insert('search', 'search/_parent.vue')
+      .setCustomRouteBlock('search/_parent.vue', {
+        params: { query: { q: 'nope', $parsers: ['filters'] } },
+      })
+    tree.insert('search/a', 'search/a.vue')
+
+    expect(collectMissingParamParsers(tree, new Map())).toEqual([
+      { parser: 'uuid', routePath: '/users/:id', filePaths: [] },
+      {
+        parser: 'nope',
+        routePath: '/search',
+        filePaths: ['search/_parent.vue'],
+      },
+      {
+        parser: 'filters',
+        routePath: '/search',
+        filePaths: ['search/_parent.vue'],
+      },
+    ])
+  })
 })
 
 describe('collectUsedParamParserNames', () => {
-  it('returns an empty set when no route references a parser', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
-    tree.insert('users', 'users.vue')
-    tree.insert('posts/[id]', 'posts/[id].vue')
+  const paramParsers: ParamParserRegistry = new Map([
+    ['uuid', { filePath: '/params/uuid.ts' }],
+    ['slug', { filePath: '/params/slug.ts' }],
+    ['search', { filePath: '/params/search.ts', kind: 'query' }],
+  ])
 
-    expect(collectUsedParamParserNames(tree).size).toBe(0)
-  })
-
-  it('collects parser names from path params', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
-    tree.insert('users/[id=uuid]', 'users/[id=uuid].vue')
-    tree.insert('posts/[slug=slug]', 'posts/[slug=slug].vue')
-
-    expect(collectUsedParamParserNames(tree)).toEqual(new Set(['uuid', 'slug']))
-  })
-
-  it('includes native parser names', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
-    tree.insert('users/[id=int]', 'users/[id=int].vue')
-
-    expect(collectUsedParamParserNames(tree)).toEqual(new Set(['int']))
-  })
-
-  it('collects parser names from query params', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
-    const node = tree.insert('search', 'search.vue')
-    node.setCustomRouteBlock('search.vue', {
-      params: { query: { id: 'uuid' } },
-    })
-
-    expect(collectUsedParamParserNames(tree)).toEqual(new Set(['uuid']))
-  })
-
-  it('deduplicates parsers referenced multiple times', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+  it('collects registered parsers of path and query params once', () => {
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     tree.insert('users/[id=uuid]', 'users/[id=uuid].vue')
     tree.insert('teams/[id=uuid]', 'teams/[id=uuid].vue')
+    tree.insert('search', 'search.vue').setCustomRouteBlock('search.vue', {
+      params: { query: { slug: 'slug', $parsers: ['search'] } },
+    })
 
-    expect(collectUsedParamParserNames(tree)).toEqual(new Set(['uuid']))
+    expect(collectUsedParamParserNames(tree, paramParsers)).toEqual(
+      new Set(['uuid', 'slug', 'search'])
+    )
+  })
+
+  it('ignores native, unknown and wrong kind parsers', () => {
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
+    tree.insert('users/[id=int]', 'users/[id=int].vue')
+    tree.insert('posts/[id=nope]', 'posts/[id=nope].vue')
+    tree.insert('search', 'search.vue').setCustomRouteBlock('search.vue', {
+      params: { query: { q: 'search', $parsers: ['uuid'] } },
+    })
+
+    expect(collectUsedParamParserNames(tree, paramParsers).size).toBe(0)
   })
 })
 
 describe('generateParamParsersTypesDeclarations', () => {
   it('returns empty string for empty param parsers map', () => {
-    const paramParsers: ParamParsersMap = new Map()
-    const result = generateParamParsersTypesDeclarations(paramParsers)
+    const paramParsers: ParamParserRegistry = new Map()
+    const result = generateParamParsersTypesDeclarations(
+      paramParsers,
+      '/path/to'
+    )
     expect(result).toBe('')
   })
 
   it('generates single param parser type declaration', () => {
-    const paramParsers: ParamParsersMap = new Map([
+    const paramParsers: ParamParserRegistry = new Map([
       [
         'uuid',
         {
-          name: 'uuid',
-          typeName: 'Param_uuid',
-          relativePath: 'parsers/uuid',
-          absolutePath: '/path/to/parsers/uuid',
+          filePath: '/path/to/parsers/uuid',
         },
       ],
     ])
 
-    const result = generateParamParsersTypesDeclarations(paramParsers)
+    const result = generateParamParsersTypesDeclarations(
+      paramParsers,
+      '/path/to'
+    )
     expect(result).toBe(
       `type Param_uuid = _ExtractParamParserType<typeof import('./parsers/uuid').parser>`
     )
@@ -235,47 +249,44 @@ describe('generateParamParsersTypesDeclarations', () => {
     // This tests the case where dts is in a subfolder (e.g., types/typed-router.d.ts)
     // and parsers are at project root (e.g., parsers/uuid.ts)
     // The relativePath should be computed relative to the dts directory
-    const paramParsers: ParamParsersMap = new Map([
+    const paramParsers: ParamParserRegistry = new Map([
       [
         'uuid',
         {
-          name: 'uuid',
-          typeName: 'Param_uuid',
-          relativePath: '../parsers/uuid',
-          absolutePath: '/project/parsers/uuid',
+          filePath: '/project/parsers/uuid',
         },
       ],
     ])
 
-    const result = generateParamParsersTypesDeclarations(paramParsers)
+    const result = generateParamParsersTypesDeclarations(
+      paramParsers,
+      '/project/types'
+    )
     expect(result).toBe(
       `type Param_uuid = _ExtractParamParserType<typeof import('../parsers/uuid').parser>`
     )
   })
 
   it('generates multiple param parsers type declarations', () => {
-    const paramParsers: ParamParsersMap = new Map([
+    const paramParsers: ParamParserRegistry = new Map([
       [
         'uuid',
         {
-          name: 'uuid',
-          typeName: 'Param_uuid',
-          relativePath: 'parsers/uuid',
-          absolutePath: '/path/to/parsers/uuid',
+          filePath: '/path/to/parsers/uuid',
         },
       ],
       [
         'slug',
         {
-          name: 'slug',
-          typeName: 'Param_slug',
-          relativePath: 'parsers/slug',
-          absolutePath: '/path/to/parsers/slug',
+          filePath: '/path/to/parsers/slug',
         },
       ],
     ])
 
-    const result = generateParamParsersTypesDeclarations(paramParsers)
+    const result = generateParamParsersTypesDeclarations(
+      paramParsers,
+      '/path/to'
+    )
     expect(result).toMatchInlineSnapshot(`
       "type Param_slug = _ExtractParamParserType<typeof import('./parsers/slug').parser>
       type Param_uuid = _ExtractParamParserType<typeof import('./parsers/uuid').parser>"
@@ -297,7 +308,7 @@ describe('generateParamsTypes', () => {
         parser: null,
       },
     ]
-    const paramParsers: ParamParsersMap = new Map()
+    const paramParsers: ParamParserRegistry = new Map()
 
     const result = generateParamsTypes(params, paramParsers)
     expect(result).toEqual([null])
@@ -316,14 +327,11 @@ describe('generateParamsTypes', () => {
         parser: 'uuid',
       },
     ]
-    const paramParsers: ParamParsersMap = new Map([
+    const paramParsers: ParamParserRegistry = new Map([
       [
         'uuid',
         {
-          name: 'uuid',
-          typeName: 'Param_uuid',
-          relativePath: 'parsers/uuid',
-          absolutePath: '/path/to/parsers/uuid',
+          filePath: '/path/to/parsers/uuid',
         },
       ],
     ])
@@ -365,7 +373,7 @@ describe('generateParamsTypes', () => {
         parser: 'string',
       },
     ]
-    const paramParsers: ParamParsersMap = new Map()
+    const paramParsers: ParamParserRegistry = new Map()
 
     const result = generateParamsTypes(params, paramParsers)
     expect(result).toEqual(['number', 'boolean', 'string'])
@@ -404,14 +412,11 @@ describe('generateParamsTypes', () => {
         parser: 'int',
       },
     ]
-    const paramParsers: ParamParsersMap = new Map([
+    const paramParsers: ParamParserRegistry = new Map([
       [
         'uuid',
         {
-          name: 'uuid',
-          typeName: 'Param_uuid',
-          relativePath: 'parsers/uuid',
-          absolutePath: '/path/to/parsers/uuid',
+          filePath: '/path/to/parsers/uuid',
         },
       ],
     ])
@@ -434,7 +439,7 @@ describe('generateParamParserOptions', () => {
       parser: null,
     }
     const importsMap = new ImportsMap()
-    const paramParsers: ParamParsersMap = new Map()
+    const paramParsers: ParamParserRegistry = new Map()
 
     const result = generateParamParserOptions(param, importsMap, paramParsers)
     expect(result).toBe('')
@@ -452,14 +457,11 @@ describe('generateParamParserOptions', () => {
       parser: 'uuid',
     }
     const importsMap = new ImportsMap()
-    const paramParsers: ParamParsersMap = new Map([
+    const paramParsers: ParamParserRegistry = new Map([
       [
         'uuid',
         {
-          name: 'uuid',
-          typeName: 'Param_uuid',
-          relativePath: 'parsers/uuid',
-          absolutePath: '/path/to/parsers/uuid',
+          filePath: '/path/to/parsers/uuid',
         },
       ],
     ])
@@ -467,7 +469,7 @@ describe('generateParamParserOptions', () => {
     const result = generateParamParserOptions(param, importsMap, paramParsers)
     expect(result).toBe('_normalized_PARAM_PARSER__uuid')
     // imports are no longer added by generateParamParserOptions for custom parsers
-    // they are handled by generateNormalizedParamParsersDeclarations
+    // they are handled by generateParamParserDeclarations
   })
 
   it('generates correct import for native int parser', () => {
@@ -482,7 +484,7 @@ describe('generateParamParserOptions', () => {
       parser: 'int',
     }
     const importsMap = new ImportsMap()
-    const paramParsers: ParamParsersMap = new Map()
+    const paramParsers: ParamParserRegistry = new Map()
 
     const result = generateParamParserOptions(param, importsMap, paramParsers)
     expect(result).toBe('PARAM_PARSER_INT')
@@ -503,7 +505,7 @@ describe('generateParamParserOptions', () => {
       parser: 'bool',
     }
     const importsMap = new ImportsMap()
-    const paramParsers: ParamParsersMap = new Map()
+    const paramParsers: ParamParserRegistry = new Map()
 
     const result = generateParamParserOptions(param, importsMap, paramParsers)
     expect(result).toBe('PARAM_PARSER_BOOL')
@@ -524,7 +526,7 @@ describe('generateParamParserOptions', () => {
       parser: 'string',
     }
     const importsMap = new ImportsMap()
-    const paramParsers: ParamParsersMap = new Map()
+    const paramParsers: ParamParserRegistry = new Map()
 
     const result = generateParamParserOptions(param, importsMap, paramParsers)
     expect(result).toBe('')
@@ -543,14 +545,11 @@ describe('generateParamParserOptions', () => {
       parser: 'string',
     }
     const importsMap = new ImportsMap()
-    const paramParsers: ParamParsersMap = new Map([
+    const paramParsers: ParamParserRegistry = new Map([
       [
         'string',
         {
-          name: 'string',
-          typeName: 'Param_string',
-          relativePath: 'parsers/string',
-          absolutePath: '/path/to/parsers/string',
+          filePath: '/path/to/parsers/string',
         },
       ],
     ])
@@ -571,7 +570,7 @@ describe('generateParamParserOptions', () => {
       parser: 'missing',
     }
     const importsMap = new ImportsMap()
-    const paramParsers: ParamParsersMap = new Map()
+    const paramParsers: ParamParserRegistry = new Map()
 
     const result = generateParamParserOptions(param, importsMap, paramParsers)
     expect(result).toBe('')
@@ -582,7 +581,7 @@ describe('generatePathParamsOptions', () => {
   it('returns empty object for empty params array', () => {
     const params: TreePathParam[] = []
     const importsMap = new ImportsMap()
-    const paramParsers: ParamParsersMap = new Map()
+    const paramParsers: ParamParserRegistry = new Map()
 
     const result = generatePathParamsOptions(params, importsMap, paramParsers)
     expect(result).toBe(`{}`)
@@ -602,7 +601,7 @@ describe('generatePathParamsOptions', () => {
       },
     ]
     const importsMap = new ImportsMap()
-    const paramParsers: ParamParsersMap = new Map()
+    const paramParsers: ParamParserRegistry = new Map()
 
     const result = generatePathParamsOptions(params, importsMap, paramParsers)
     expect(result).toContain('id: [PARAM_PARSER_INT]')
@@ -622,7 +621,7 @@ describe('generatePathParamsOptions', () => {
       },
     ]
     const importsMap = new ImportsMap()
-    const paramParsers: ParamParsersMap = new Map()
+    const paramParsers: ParamParserRegistry = new Map()
 
     const result = generatePathParamsOptions(params, importsMap, paramParsers)
     expect(result).toContain('slug: [/* no parser */]')
@@ -652,7 +651,7 @@ describe('generatePathParamsOptions', () => {
       },
     ]
     const importsMap = new ImportsMap()
-    const paramParsers: ParamParsersMap = new Map()
+    const paramParsers: ParamParserRegistry = new Map()
 
     const result = generatePathParamsOptions(params, importsMap, paramParsers)
     expect(result).toContain('tags: [/* no parser */, /* repeatable: */ true]')
@@ -695,14 +694,11 @@ describe('generatePathParamsOptions', () => {
       },
     ]
     const importsMap = new ImportsMap()
-    const paramParsers: ParamParsersMap = new Map([
+    const paramParsers: ParamParserRegistry = new Map([
       [
         'uuid',
         {
-          name: 'uuid',
-          typeName: 'Param_uuid',
-          relativePath: 'parsers/uuid',
-          absolutePath: '/path/to/parsers/uuid',
+          filePath: '/path/to/parsers/uuid',
         },
       ],
     ])
@@ -718,20 +714,17 @@ describe('generatePathParamsOptions', () => {
 
 describe('generateParamParserCustomType', () => {
   it('returns an empty array for an empty param parsers map', () => {
-    const paramParsers: ParamParsersMap = new Map()
+    const paramParsers: ParamParserRegistry = new Map()
     const result = generateCustomParamParsersList(paramParsers)
     expect(result).toEqual([])
   })
 
   it('returns a single entry for one parser', () => {
-    const paramParsers: ParamParsersMap = new Map([
+    const paramParsers: ParamParserRegistry = new Map([
       [
         'date',
         {
-          name: 'date',
-          typeName: 'Param_date',
-          relativePath: 'parsers/date',
-          absolutePath: '/path/to/parsers/date',
+          filePath: '/path/to/parsers/date',
         },
       ],
     ])
@@ -741,23 +734,17 @@ describe('generateParamParserCustomType', () => {
   })
 
   it('returns entries in alphabetical order', () => {
-    const paramParsers: ParamParsersMap = new Map([
+    const paramParsers: ParamParserRegistry = new Map([
       [
         'uuid',
         {
-          name: 'uuid',
-          typeName: 'Param_uuid',
-          relativePath: 'parsers/uuid',
-          absolutePath: '/path/to/parsers/uuid',
+          filePath: '/path/to/parsers/uuid',
         },
       ],
       [
         'date',
         {
-          name: 'date',
-          typeName: 'Param_date',
-          relativePath: 'parsers/date',
-          absolutePath: '/path/to/parsers/date',
+          filePath: '/path/to/parsers/date',
         },
       ],
     ])
@@ -770,14 +757,11 @@ describe('generateParamParserCustomType', () => {
   })
 
   it('handles parser names with special characters correctly', () => {
-    const paramParsers: ParamParsersMap = new Map([
+    const paramParsers: ParamParserRegistry = new Map([
       [
         'custom-parser',
         {
-          name: 'customParser',
-          typeName: 'Param_customParser',
-          relativePath: 'parsers/custom-parser',
-          absolutePath: '/path/to/parsers/custom-parser',
+          filePath: '/path/to/parsers/custom-parser',
         },
       ],
     ])
@@ -789,28 +773,22 @@ describe('generateParamParserCustomType', () => {
   it('converts kebab-case filenames to valid camelCase identifiers', () => {
     // Setup: Param parsers with kebab-case filenames should have camelCase names
     const importsMap = new ImportsMap()
-    const paramParsers: ParamParsersMap = new Map([
+    const paramParsers: ParamParserRegistry = new Map([
       [
         'user-id', // Map key is original kebab-case (used in routes like [id=user-id])
         {
-          name: 'userId', // Converted to camelCase for identifiers
-          typeName: 'Param_userId', // Valid TypeScript type name
-          relativePath: 'parsers/user-id',
-          absolutePath: '/path/to/parsers/user-id',
+          filePath: '/path/to/parsers/user-id',
         },
       ],
       [
         'date-with-dashes',
         {
-          name: 'dateWithDashes',
-          typeName: 'Param_dateWithDashes',
-          relativePath: 'parsers/date-with-dashes',
-          absolutePath: '/path/to/parsers/date-with-dashes',
+          filePath: '/path/to/parsers/date-with-dashes',
         },
       ],
     ])
 
-    expect(generateParamParsersTypesDeclarations(paramParsers))
+    expect(generateParamParsersTypesDeclarations(paramParsers, '/path/to'))
       .toMatchInlineSnapshot(`
         "type Param_dateWithDashes = _ExtractParamParserType<typeof import('./parsers/date-with-dashes').parser>
         type Param_userId = _ExtractParamParserType<typeof import('./parsers/user-id').parser>"
@@ -838,102 +816,160 @@ describe('generateParamParserCustomType', () => {
   })
 })
 
-describe('generateNormalizedParamParsersDeclarations', () => {
-  it('returns empty string for empty param parsers map', () => {
-    const paramParsers: ParamParsersMap = new Map()
-    const importsMap = new ImportsMap()
-    const result = generateNormalizedParamParsersDeclarations(
-      paramParsers,
-      importsMap
-    )
-    expect(result).toBe('')
-  })
-
-  it('generates a const declaration for a single parser', () => {
-    const paramParsers: ParamParsersMap = new Map([
-      [
-        'uuid',
-        {
-          name: 'uuid',
-          typeName: 'Param_uuid',
-          relativePath: 'parsers/uuid',
-          absolutePath: '/path/to/parsers/uuid',
-        },
-      ],
+describe('query parser types', () => {
+  it('generates a separate registry for query parsers', () => {
+    const paramParsers: ParamParserRegistry = new Map([
+      ['my-int', { filePath: '/app/params/my-int.ts' }],
+      ['search', { filePath: '/app/params/search.ts', kind: 'query' }],
     ])
-    const importsMap = new ImportsMap()
-    const result = generateNormalizedParamParsersDeclarations(
-      paramParsers,
-      importsMap
-    )
-    expect(result).toBe(
-      'const _normalized_PARAM_PARSER__uuid = _normalizeParamParser(PARAM_PARSER__uuid)'
-    )
-    expect(importsMap.toString()).toContain(
-      `import { _normalizeParamParser } from 'vue-router/experimental'`
-    )
-    expect(importsMap.toString()).toContain(
-      `import { parser as PARAM_PARSER__uuid } from '/path/to/parsers/uuid'`
-    )
-  })
-
-  it('generates declarations for multiple parsers', () => {
-    const paramParsers: ParamParsersMap = new Map([
-      [
-        'uuid',
-        {
-          name: 'uuid',
-          typeName: 'Param_uuid',
-          relativePath: 'parsers/uuid',
-          absolutePath: '/path/to/parsers/uuid',
-        },
-      ],
-      [
-        'slug',
-        {
-          name: 'slug',
-          typeName: 'Param_slug',
-          relativePath: 'parsers/slug',
-          absolutePath: '/path/to/parsers/slug',
-        },
-      ],
+    expect(generateParamParsersTypesDeclarations(paramParsers, '/app'))
+      .toMatchInlineSnapshot(`
+        "type Param_myInt = _ExtractParamParserType<typeof import('./params/my-int.ts').parser>
+        type QueryParser_search = typeof import('./params/search.ts').parser"
+      `)
+    expect(generateCustomParamParsersList(paramParsers)).toEqual([
+      "'my-int': { type: Param_myInt }",
     ])
-    const importsMap = new ImportsMap()
-    const result = generateNormalizedParamParsersDeclarations(
-      paramParsers,
-      importsMap
+    expect(generateQueryParsersList(paramParsers)).toEqual([
+      "'search': { parser: QueryParser_search }",
+    ])
+  })
+})
+
+describe('missing query parsers', () => {
+  const paramParsers: ParamParserRegistry = new Map([
+    ['search', { filePath: '/app/params/search.ts', kind: 'query' }],
+    ['uuid', { filePath: '/app/params/uuid.ts' }],
+  ])
+
+  it('reports names in $parsers that are not query parsers', () => {
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
+    tree.insert('users', 'users.vue').setCustomRouteBlock('users.vue', {
+      params: { query: { $parsers: ['search', 'serch', 'uuid', 'int'] } },
+    })
+
+    expect(collectMissingParamParsers(tree, paramParsers)).toEqual(
+      ['serch', 'uuid', 'int'].map(parser => ({
+        parser,
+        routePath: '/users',
+        filePaths: ['users.vue'],
+      }))
     )
-    expect(result).toContain(
-      'const _normalized_PARAM_PARSER__uuid = _normalizeParamParser(PARAM_PARSER__uuid)'
-    )
-    expect(result).toContain(
-      'const _normalized_PARAM_PARSER__slug = _normalizeParamParser(PARAM_PARSER__slug)'
-    )
+    warnMissingParamParsers(tree, paramParsers)
+    expect('VUE_ROUTER_B0019').toHaveBeenWarnedTimes(3)
+    expect(
+      'Parameter parser "serch" not found for route "/users".'
+    ).toHaveBeenWarned()
+  })
+})
+
+describe('query parsers used as param parsers', () => {
+  const paramParsers: ParamParserRegistry = new Map([
+    ['search', { filePath: '/app/params/search.ts', kind: 'query' }],
+    ['int', { filePath: '/app/params/int.ts', kind: 'query' }],
+  ])
+  const param = (parser: string): TreePathParam => ({
+    type: 'path',
+    paramName: 'id',
+    modifier: '',
+    optional: false,
+    repeatable: false,
+    isSplat: false,
+    re: null,
+    parser,
   })
 
-  it('handles camelCase names from kebab-case filenames', () => {
-    const paramParsers: ParamParsersMap = new Map([
-      [
+  it('falls back to the native parser', () => {
+    const importsMap = new ImportsMap()
+    expect(
+      generateParamParserOptions(param('int'), importsMap, paramParsers)
+    ).toBe('PARAM_PARSER_INT')
+    expect(generateParamsTypes([param('int')], paramParsers)).toEqual([
+      'number',
+    ])
+  })
+
+  it('treats other names as missing parsers', () => {
+    expect(
+      generateParamParserOptions(
+        param('search'),
+        new ImportsMap(),
+        paramParsers
+      )
+    ).toBe('')
+    expect(generateParamsTypes([param('search')], paramParsers)).toEqual([null])
+
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
+    tree.insert('users/[id=search]', 'users/[id=search].vue')
+    expect(collectMissingParamParsers(tree, paramParsers)).toEqual([
+      {
+        parser: 'search',
+        routePath: '/users/:id',
+        filePaths: ['users/[id=search].vue'],
+      },
+    ])
+    warnMissingParamParsers(tree, paramParsers)
+    expect(
+      'Parameter parser "search" not found for route "/users/:id".'
+    ).toHaveBeenWarned()
+  })
+})
+
+describe('getParamParserKind with query parsers', () => {
+  it('detects a parser defined with defineQueryParser', () => {
+    const source = `
+      import { defineQueryParser } from 'vue-router/experimental'
+      export const parser = defineQueryParser({ get: q => ({}), set: () => ({}) })
+    `
+    expect(getParamParserKind(source)).toBe('query')
+  })
+})
+
+describe('generateParamParserDeclarations', () => {
+  const paramParsers: ParamParserRegistry = new Map([
+    ['uuid', { filePath: '/path/to/parsers/uuid.ts' }],
+    ['user-id', { filePath: '/path/to/parsers/user-id.ts', kind: 'raw' }],
+  ])
+
+  it('is empty without used parsers', () => {
+    expect(generateParamParserDeclarations(paramParsers, [])).toEqual({
+      imports: [],
+      code: '',
+    })
+  })
+
+  it('declares the used parsers in registry order', () => {
+    expect(
+      generateParamParserDeclarations(paramParsers, [
         'user-id',
+        'int',
+        'unknown',
+        'uuid',
+        'user-id',
+      ])
+    ).toEqual({
+      imports: [
         {
-          name: 'userId',
-          typeName: 'Param_userId',
-          relativePath: 'parsers/user-id',
-          absolutePath: '/path/to/parsers/user-id',
+          from: 'vue-router/experimental',
+          name: '_normalizeParamParser',
+          as: '_normalizeParamParser',
+        },
+        {
+          from: '/path/to/parsers/uuid.ts',
+          name: 'parser',
+          as: 'PARAM_PARSER__uuid',
+        },
+        {
+          from: '/path/to/parsers/user-id.ts',
+          name: 'parser',
+          as: 'PARAM_PARSER__userId',
         },
       ],
-    ])
-    const importsMap = new ImportsMap()
-    const result = generateNormalizedParamParsersDeclarations(
-      paramParsers,
-      importsMap
-    )
-    expect(result).toBe(
-      'const _normalized_PARAM_PARSER__userId = _normalizeParamParser(PARAM_PARSER__userId)'
-    )
-    expect(importsMap.toString()).toContain(
-      `import { parser as PARAM_PARSER__userId } from '/path/to/parsers/user-id'`
-    )
+      code: [
+        'const _normalized_PARAM_PARSER__uuid = _normalizeParamParser(PARAM_PARSER__uuid)',
+        'const _normalized_PARAM_PARSER__userId = _normalizeParamParser(PARAM_PARSER__userId)',
+      ].join('\n'),
+    })
   })
 })
 
@@ -1003,7 +1039,7 @@ describe('scanParamParserFiles', () => {
   )
 })
 
-describe('isRawParamParserSource', () => {
+describe('getParamParserKind with raw parsers', () => {
   let warnSpy: ReturnType<typeof vi.spyOn>
   beforeEach(() => {
     warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -1020,7 +1056,7 @@ describe('isRawParamParserSource', () => {
         set: v => v,
       })
     `
-    expect(isRawParamParserSource(source)).toBe(true)
+    expect(getParamParserKind(source)).toBe('raw')
   })
 
   it('returns false when parser is defined via defineParamParser', () => {
@@ -1031,7 +1067,7 @@ describe('isRawParamParserSource', () => {
         set: v => String(v),
       })
     `
-    expect(isRawParamParserSource(source)).toBe(false)
+    expect(getParamParserKind(source)).toBeUndefined()
   })
 
   it('supports aliased imports of defineParamParserRaw', () => {
@@ -1042,7 +1078,7 @@ describe('isRawParamParserSource', () => {
         set: v => v,
       })
     `
-    expect(isRawParamParserSource(source)).toBe(true)
+    expect(getParamParserKind(source)).toBe('raw')
   })
 
   it('returns false when the parser export uses a different identifier', () => {
@@ -1057,7 +1093,7 @@ describe('isRawParamParserSource', () => {
         set: v => v,
       })
     `
-    expect(isRawParamParserSource(source)).toBe(false)
+    expect(getParamParserKind(source)).toBeUndefined()
   })
 
   it('returns false when defineParamParserRaw is not imported', () => {
@@ -1067,11 +1103,11 @@ describe('isRawParamParserSource', () => {
         set: v => v,
       }
     `
-    expect(isRawParamParserSource(source)).toBe(false)
+    expect(getParamParserKind(source)).toBeUndefined()
   })
 
   it('returns false for unparseable source', () => {
-    expect(isRawParamParserSource('this is not { valid ts')).toBe(false)
+    expect(getParamParserKind('this is not { valid ts')).toBeUndefined()
   })
 
   it('detects raw parser when declared under another name and re-exported as parser', () => {
@@ -1083,7 +1119,7 @@ describe('isRawParamParserSource', () => {
       })
       export { myParser as parser }
     `
-    expect(isRawParamParserSource(source)).toBe(true)
+    expect(getParamParserKind(source)).toBe('raw')
   })
 
   it('returns false when defineParamParserRaw comes from another module', () => {
@@ -1094,7 +1130,7 @@ describe('isRawParamParserSource', () => {
         set: v => v,
       })
     `
-    expect(isRawParamParserSource(source)).toBe(false)
+    expect(getParamParserKind(source)).toBeUndefined()
   })
 
   it('warns when parser is re-exported from another module (direct name)', () => {
@@ -1102,7 +1138,7 @@ describe('isRawParamParserSource', () => {
       import { defineParamParserRaw } from 'vue-router/experimental'
       export { parser } from './other-parser'
     `
-    expect(isRawParamParserSource(source, 'my-parser.ts')).toBe(false)
+    expect(getParamParserKind(source, 'my-parser.ts')).toBeUndefined()
     expect(warnSpy).toHaveBeenCalledWith(
       expect.stringContaining(
         'Cannot statically determine if "parser" is raw in "my-parser.ts"'
@@ -1115,7 +1151,7 @@ describe('isRawParamParserSource', () => {
       import { defineParamParserRaw } from 'vue-router/experimental'
       export { something as parser } from './other-parser'
     `
-    expect(isRawParamParserSource(source, 'my-parser.ts')).toBe(false)
+    expect(getParamParserKind(source, 'my-parser.ts')).toBeUndefined()
     expect(warnSpy).toHaveBeenCalledWith(
       expect.stringContaining(
         'Cannot statically determine if "parser" is raw in "my-parser.ts"'
@@ -1132,30 +1168,29 @@ describe('isRawParamParserSource', () => {
         set: v => v,
       })
     `
-    expect(isRawParamParserSource(source, 'my-parser.ts')).toBe(true)
+    expect(getParamParserKind(source, 'my-parser.ts')).toBe('raw')
     expect(warnSpy).not.toHaveBeenCalled()
   })
 })
 
 describe('hash param parsers', () => {
   it('discovers hash-only parsers and generates their result types', () => {
-    const tree = new PrefixTree(DEFAULT_OPTIONS)
+    const tree = createRootTreeNode(DEFAULT_OPTIONS)
     const node = tree.insert('page', 'page.vue')
     node.setCustomRouteBlock('page.vue', {
       params: { hash: { section: 'section' } },
     })
-    const parsers: ParamParsersMap = new Map([
+    const parsers: ParamParserRegistry = new Map([
       [
         'section',
         {
-          name: 'section',
-          typeName: 'Param_section',
-          relativePath: 'parsers/section.ts',
-          absolutePath: '/parsers/section.ts',
+          filePath: '/parsers/section.ts',
         },
       ],
     ])
-    expect(collectUsedParamParserNames(tree)).toEqual(new Set(['section']))
+    expect(collectUsedParamParserNames(tree, parsers)).toEqual(
+      new Set(['section'])
+    )
     expect(generateParamsTypes(node.params, parsers)).toEqual(['Param_section'])
     expect(collectMissingParamParsers(tree, parsers)).toEqual([])
     expect(collectMissingParamParsers(tree, new Map())).toEqual([
